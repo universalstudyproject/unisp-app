@@ -3,8 +3,14 @@ import Layout from "@/components/Layout";
 import { Html5Qrcode } from "html5-qrcode";
 import { supabase } from "@/lib/supabase";
 import { useRouter } from "next/router";
+import SubNavBar from "@/components/SubNavBar";
 import StatsView from "@/components/dashboard/StatsView";
 import Image from "next/image";
+import {
+  applicaDelegaAlCheckIn,
+  fetchDelegheList,
+  revocaDelega,
+} from "@/lib/deleghe";
 
 // Import dei sotto-componenti
 import AdminView from "@/components/dashboard/AdminView";
@@ -37,6 +43,9 @@ export default function Dashboard() {
   const [confirmAction, setConfirmAction] = useState(null);
   const [selectedFiles, setSelectedFiles] = useState([]);
 
+  // Modale profilo personale accessibile a tutti i ruoli dal menu in alto a destra
+  const [showProfiloModal, setShowProfiloModal] = useState(false);
+
   const [filters, setFilters] = useState({
     stati: [],
     ruoli: [],
@@ -60,6 +69,25 @@ export default function Dashboard() {
       }
     }
     return defaultValue;
+  };
+
+  // Stati per la gestione deleghe lato STAFF/ADMIN
+  const [delegheList, setDelegheList] = useState([]);
+  const [delegheLoading, setDelegheLoading] = useState(false);
+  const [delegaStatoFilter, setDelegaStatoFilter] = useState("TUTTI");
+  const [delegaSearch, setDelegaSearch] = useState("");
+
+  // Carica le deleghe quando si apre la tab o al mount per STAFF/ADMIN
+  const loadDeleghe = async () => {
+    setDelegheLoading(true);
+    try {
+      const rows = await fetchDelegheList();
+      setDelegheList(rows);
+    } catch (err) {
+      console.error("Errore caricamento deleghe:", err);
+    } finally {
+      setDelegheLoading(false);
+    }
   };
 
   // --- VARIABLES AVEC MÉMOIRE PERSISTANTE ---
@@ -118,20 +146,21 @@ export default function Dashboard() {
           await createLog("CHIUDI_ATTIVITA", `Chiusa attività: ${tipo}`);
 
           // 2. LOGICA AUTOMATICA ASSENZE (Solo per i membri)
-          // Ottiene i giorni unici di attività dallo storico passaggi
           const giorniDiAttivita = [
             ...new Set(
               storicoPassaggi.map((p) => {
                 const d = new Date(p.scanned_at);
                 return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-              })
+              }),
             ),
           ];
 
-          // Filtra ESCLUSIVAMENTE i membri con stato ATTIVO
-          const membriAttivi = membres.filter((m) => 
-            m.stato?.toUpperCase() === "ATTIVO" &&
-            ["VOLONTARIO", "PASSIVO"].includes(m.tipologia_socio?.toUpperCase())
+          const membriAttivi = membres.filter(
+            (m) =>
+              m.stato?.toUpperCase() === "ATTIVO" &&
+              ["VOLONTARIO", "PASSIVO"].includes(
+                m.tipologia_socio?.toUpperCase(),
+              ),
           );
 
           for (const m of membriAttivi) {
@@ -140,17 +169,15 @@ export default function Dashboard() {
               : 0;
             const fullName = `${m.nome} ${m.cognome}`.toLowerCase();
 
-            // Calcola le presenze effettive
             const presenze = new Set(
               storicoPassaggi
                 .filter((p) => p.nome_cognome?.toLowerCase() === fullName)
                 .map((p) => {
                   const d = new Date(p.scanned_at);
                   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                })
+                }),
             ).size;
 
-            // Calcola le attività valide SOLO da quando è iscritto
             const attivitaValide = giorniDiAttivita.filter((dateStr) => {
               const [anno, mese, giorno] = dateStr.split("-");
               return (
@@ -159,40 +186,57 @@ export default function Dashboard() {
               );
             }).length;
 
-            // Assenze totali
-            const assenze = attivitaValide > presenze ? attivitaValide - presenze : 0;
+            const assenze =
+              attivitaValide > presenze ? attivitaValide - presenze : 0;
 
-            // 3. AZIONI AUTOMATICHE (Email e Sospensione)
             if (assenze === 6 && !m.avviso_inviato) {
-              // Invia email di avviso giallo
               await fetch("/api/notify-absence", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ type: "WARNING", email: m.email, nome: m.nome }),
+                body: JSON.stringify({
+                  type: "WARNING",
+                  email: m.email,
+                  nome: m.nome,
+                }),
               });
-              // Aggiorna il DB per non inviare l'email due volte
-              await supabase.from("membres").update({ avviso_inviato: true }).eq("id", m.id);
-              await createLog("AVVISO_ASSENZE", `Inviato avviso per 6 assenze`, m.id, `${m.nome} ${m.cognome}`);
-            } 
-            else if (assenze >= 7 && !m.sospensione_inviata) {
-              // Invia email di sospensione rossa
+              await supabase
+                .from("membres")
+                .update({ avviso_inviato: true })
+                .eq("id", m.id);
+              await createLog(
+                "AVVISO_ASSENZE",
+                `Inviato avviso per 6 assenze`,
+                m.id,
+                `${m.nome} ${m.cognome}`,
+              );
+            } else if (assenze >= 7 && !m.sospensione_inviata) {
               await fetch("/api/notify-absence", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ type: "SUSPENSION", email: m.email, nome: m.nome }),
+                body: JSON.stringify({
+                  type: "SUSPENSION",
+                  email: m.email,
+                  nome: m.nome,
+                }),
               });
-              // Aggiorna il DB: Stato diventa SOSPESO e blocchiamo future email
-              await supabase.from("membres").update({ 
-                stato: "SOSPESO", 
-                sospensione_inviata: true 
-              }).eq("id", m.id);
-              await createLog("SOSPENSIONE_AUTOMATICA", `Sospeso automaticamente per 7 assenze`, m.id, `${m.nome} ${m.cognome}`);
+              await supabase
+                .from("membres")
+                .update({
+                  stato: "SOSPESO",
+                  sospensione_inviata: true,
+                })
+                .eq("id", m.id);
+              await createLog(
+                "SOSPENSIONE_AUTOMATICA",
+                `Sospeso automaticamente per 7 assenze`,
+                m.id,
+                `${m.nome} ${m.cognome}`,
+              );
             }
           }
 
-          // 4. Aggiorna l'interfaccia dopo i calcoli
-          fetchAttivita(); 
-          fetchMembres(); // Scarica di nuovo i membri per vedere subito i nuovi SOSPESI nella lista
+          fetchAttivita();
+          fetchMembres();
         } catch (err) {
           console.error(err);
         } finally {
@@ -214,11 +258,10 @@ export default function Dashboard() {
     }
   };
 
-  // Ce useEffect charge la liste dès qu'on ouvre la modale
   useEffect(() => {
     if (showAttivitaModal) {
       fetchAttivita();
-      setAttivitaView("list"); // Remet sur la liste par défaut quand on ouvre
+      setAttivitaView("list");
     }
   }, [showAttivitaModal]);
 
@@ -311,7 +354,6 @@ export default function Dashboard() {
   const triggerAutoEmail = async (newMembersCount) => {
     if (newMembersCount <= 0) return;
 
-    // 1. Log iniziale: Segnaliamo che partiamo con l'invio massivo
     await createLog(
       "EMAIL_AUTO_TRIGGER",
       `Inizio invio a lotti per ${newMembersCount} nuovi membri.`,
@@ -320,18 +362,10 @@ export default function Dashboard() {
     let isFinished = false;
     let totalSent = 0;
 
-    // 2. Ciclo di invio a lotti (Batching)
-    // Continua a chiamare l'API finché il server non risponde "finished: true"
     while (!isFinished) {
       try {
-        console.log(
-          `[LOG] Richiesta batch in corso... Inviati finora: ${totalSent}`,
-        );
-
         const res = await fetch("/api/send-bulk-qr", {
           method: "POST",
-          // Nota: keepalive è utile, ma qui usiamo await perché il processo è lungo
-          // e vogliamo monitorare ogni passo.
           keepalive: true,
         });
 
@@ -341,33 +375,23 @@ export default function Dashboard() {
           totalSent += data.count;
 
           if (data.finished) {
-            // Caso: Tutte le email sono state inviate
             isFinished = true;
-            console.log(
-              `[LOG] 🎉 Invio completato con successo. Totale: ${totalSent}`,
-            );
             await createLog(
               "EMAIL_AUTO_SENT",
               `Completato! Inviati correttamente ${totalSent} QR Code.`,
             );
           } else {
-            // Caso: Ci sono ancora email, facciamo una piccola pausa per Gmail
-            console.log(`[LOG] Batch di ${data.count} inviato. Pausa di 1s...`);
             await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         } else {
-          // Caso: L'API ha restituito un errore
           isFinished = true;
-          console.error("[LOG] ❌ Errore durante il batch:", data.error);
           await createLog(
             "EMAIL_AUTO_ERROR",
             `Errore durante l'invio batch: ${data.error}`,
           );
         }
       } catch (err) {
-        // Caso: Errore di connessione o crash
         isFinished = true;
-        console.error("[LOG] ❌ Crash connessione API:", err);
         await createLog(
           "EMAIL_AUTO_CRASH",
           `Connessione interrotta: ${err.message}`,
@@ -375,27 +399,22 @@ export default function Dashboard() {
       }
     }
 
-    // 3. Aggiornamento finale della lista membri nella UI
     fetchMembres();
   };
 
-  // Fonction pour ajouter un file à la liste (dans ton input onChange)
   const handleFileChange = (e) => {
     const files = Array.from(e.target.files);
     setSelectedFiles((prev) => [...prev, ...files]);
   };
 
-  // Fonction pour supprimer un file spécifique de la liste
   const removeFile = (index) => {
     setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleStartMassSending = async () => {
-    // CALCOLO TARGET PER IL MODALE EMAIL
     const membriTarget = singleEmailTarget
-      ? [singleEmailTarget] // <-- Mode "Un seul membre"
+      ? [singleEmailTarget]
       : membres.filter((m) => {
-          // <-- Mode "Massif"
           const matchStato =
             filters.stati.length === 0 ||
             filters.stati.includes(m.stato?.toUpperCase());
@@ -405,7 +424,6 @@ export default function Dashboard() {
           return matchStato && matchRuolo;
         });
 
-    // Validazione Target con Modal
     if (membriTarget.length === 0) {
       setModalAlert({
         title: "NESSUN TARGET",
@@ -429,7 +447,6 @@ export default function Dashboard() {
       return;
     }
 
-    // Validazione Campi con Modal
     if (!emailForm.subject || !emailForm.message) {
       setModalAlert({
         title: "CAMPI MANCANTI",
@@ -453,7 +470,6 @@ export default function Dashboard() {
       return;
     }
 
-    // Conferma Invio con Modal Designer
     setConfirmAction({
       title: "AVVIA INVIO MASSIVO",
       message: `Stai per inviare questa e-mail a ${membriTarget.length} persone. Procedere?`,
@@ -478,11 +494,8 @@ export default function Dashboard() {
         setShowMassEmailModal(false);
         setIsProcessing(true);
 
-        let allegatoUrl = null;
-
-        let allegatiUrls = [];
+        const allegatiUrls = [];
         try {
-          // 2. CARICAMENTO FILE
           if (selectedFiles.length > 0) {
             setFeedback({
               type: "loading",
@@ -505,7 +518,6 @@ export default function Dashboard() {
             }
           }
 
-          // 3. INVIO SEQUENZIALE
           let counter = 0;
           for (const m of membriTarget) {
             setFeedback({
@@ -588,16 +600,14 @@ export default function Dashboard() {
         }
       },
     });
-  }; // <--- LA FUNZIONE FINISCE QUI. NON DEVE ESSERCI NULLA TRA QUESTO E 'generateAllCards'
+  };
 
   const generateAllCards = async () => {
-    // Filtriamo solo i membri ATTIVI che non hanno ancora la tessera (opzionale)
     const membriDaProcessare = membres.filter(
       (m) => m.stato === "ATTIVO" && (!m.tessera_url || m.tessera_url === ""),
     );
 
     if (membriDaProcessare.length === 0) {
-      // Feedback specifico se tutti hanno già la tessera
       setFeedback({
         type: "info",
         name: "TUTTO AGGIORNATO",
@@ -625,9 +635,7 @@ export default function Dashboard() {
     setIsProcessing(true);
     let processati = 0;
 
-    // VERSION ULTRA-RAPIDE (Lots de 3)
     for (let i = 0; i < membriDaProcessare.length; i += 3) {
-      // On prend un groupe de 3 membres
       const batch = membriDaProcessare.slice(i, i + 3);
 
       setFeedback({
@@ -635,7 +643,6 @@ export default function Dashboard() {
         message: `Generazione in corso: ${i + 1} di ${membriDaProcessare.length}...`,
       });
 
-      // On lance les 3 requêtes en même temps
       await Promise.all(
         batch.map(async (membro) => {
           try {
@@ -652,7 +659,6 @@ export default function Dashboard() {
         }),
       );
 
-      // Petite pause de sécurité de 2 secondes entre chaque groupe de 3
       if (i + 3 < membriDaProcessare.length) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
@@ -685,10 +691,9 @@ export default function Dashboard() {
       `Generate e inviate ${processati} nuove tessere su ${membriDaProcessare.length} richieste.`,
     );
 
-    fetchMembres(); // Rinfresca la lista per vedere i nuovi URL
+    fetchMembres();
   };
 
-  // --- DOWNLOAD LOG TXT ---
   const downloadMonthlyLogs = async () => {
     if (selectedMonths.length === 0) return alert("Seleziona almeno un mese");
     setShowLogModal(false);
@@ -705,21 +710,21 @@ export default function Dashboard() {
           59,
           59,
         ).toISOString();
-        
+
         const { data: logs } = await supabase
           .from("logs")
           .select("*")
           .gte("created_at", firstDay)
           .lte("created_at", lastDay)
           .order("created_at", { ascending: true });
-          
+
         if (logs && logs.length > 0) {
           const monthName = monthsList[monthIdx].toUpperCase();
           let content = `REGISTRO UNISP - ${monthName} ${year}\n\n`;
           logs.forEach((l) => {
             content += `[${new Date(l.created_at).toLocaleString()}] ${l.action}\nOP: ${l.operator_name}\nDETTAGLI: ${l.details}\n${l.target_name ? `TARGET: ${l.target_name}\n` : ""}---\n`;
           });
-          
+
           const blob = new Blob([content], { type: "text/plain" });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
@@ -736,7 +741,6 @@ export default function Dashboard() {
             `Esportati i registri di sicurezza per il mese di ${monthName} ${year}`,
           );
 
-          // Pause de 1,2 secondes pour laisser le temps au navigateur de digérer chaque téléchargement individuel
           if (selectedMonths.length > 1) {
             await new Promise((resolve) => setTimeout(resolve, 1200));
           }
@@ -749,14 +753,14 @@ export default function Dashboard() {
 
   const fetchPrenotazioniOggi = async () => {
     const { data, error } = await supabase
-      .from("prenotazioni")
+      .from("partecipazioni")
       .select(
-        `id, scanned_at, numero_giornaliero, attivita ( tipo ), membres ( nome, cognome, tipologia_socio )`,
+        `id, checked_in_at, numero_giornaliero, stato, attivita ( tipo ), membres ( nome, cognome, tipologia_socio )`,
       )
-      .order("scanned_at", { ascending: false });
+      .order("checked_in_at", { ascending: false });
 
     if (error) {
-      console.error("Erreur de chargement des prenotazioni:", error);
+      console.error("Erreur de chargement des partecipazioni:", error);
     }
     if (data) setPrenotazioni(data);
   };
@@ -789,20 +793,16 @@ export default function Dashboard() {
     fetchMembres();
   };
 
-  // LA LOGIQUE "PULL" : À chaque fois qu'on ouvre l'onglet STATS, on télécharge les données fraîches !
   useEffect(() => {
     if (activeTab === "dashboard" && user) {
       const fetchFreshStats = async () => {
-        // 1. On charge les membres (pour les graphiques d'âge, étudiants, etc.)
         fetchMembres();
 
-        // 1. On va chercher les derniers aliments
         const { data: alimentiFreschi } = await supabase
           .from("alimenti")
           .select("*");
         if (alimentiFreschi) setAlimenti(alimentiFreschi);
 
-        // 2. On peut même en profiter pour rafraîchir l'historique des passages !
         const { data: passaggiFreschi } = await supabase
           .from("passaggi")
           .select("nome_cognome, scanned_at");
@@ -811,7 +811,7 @@ export default function Dashboard() {
 
       fetchFreshStats();
     }
-  }, [activeTab, user]); // S'active à chaque fois que 'activeTab' change
+  }, [activeTab, user]);
 
   useEffect(() => {
     if (activeTab !== "passages") {
@@ -823,7 +823,6 @@ export default function Dashboard() {
     }
   }, [activeTab]);
 
-  // Sauvegarde l'onglet à chaque changement
   useEffect(() => {
     localStorage.setItem("unisp_active_tab", activeTab);
   }, [activeTab]);
@@ -847,7 +846,6 @@ export default function Dashboard() {
     setFeedback({ type: "loading", message: "Generazione in corso..." });
 
     try {
-      // 1. Chiamata a un'API specifica per il singolo (o usiamo la stessa passando l'ID)
       const res = await fetch("/api/generate-single-card", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -884,7 +882,7 @@ export default function Dashboard() {
           member.id,
           `${member.nome} ${member.cognome}`,
         );
-        fetchMembres(); // Rinfresca i dati per vedere il link in "TESSERA URL"
+        fetchMembres();
       } else {
         throw new Error(data.message);
       }
@@ -924,7 +922,7 @@ export default function Dashboard() {
       .eq("stato", "APERTA")
       .maybeSingle();
 
-    if (!attivitaAperta) {
+    if (attErr || !attivitaAperta) {
       return setFeedback({
         name: "ERRORE",
         bgColor: "bg-red-600",
@@ -1000,12 +998,12 @@ export default function Dashboard() {
         ),
       });
 
-    // 2. Controllo se è già passato IN QUESTA ATTIVITÀ (e non in generale oggi)
+    // 2. Controllo se è già passato IN QUESTA ATTIVITÀ
     const { data: check } = await supabase
       .from("prenotazioni")
       .select("numero_giornaliero")
       .eq("membre_id", membre.id)
-      .eq("attivita_id", attivitaAperta.id) // Controllo basato sull'ID dell'attività
+      .eq("attivita_id", attivitaAperta.id)
       .maybeSingle();
 
     if (check)
@@ -1039,7 +1037,6 @@ export default function Dashboard() {
       attivita_id: attivitaAperta.id,
     };
 
-    // Se non è una distribuzione, blocchiamo il contatore forzando il valore a NULL
     if (attivitaAperta.tipo !== "DISTRIBUZIONE") {
       payload.numero_giornaliero = null;
     }
@@ -1047,19 +1044,70 @@ export default function Dashboard() {
     const { data: newPrenotazione, error: insErr } = await supabase
       .from("prenotazioni")
       .insert([payload])
-      .select("numero_giornaliero")
+      .select("id, numero_giornaliero")
       .single();
 
     if (!insErr && newPrenotazione) {
       const numero = newPrenotazione.numero_giornaliero;
 
+      // 3b. Controlla se il socio scansionato ha una delega ATTIVA da ritirare
+      let delegaUsata = null;
+      if (attivitaAperta.tipo === "DISTRIBUZIONE") {
+        let delegaQuery = supabase
+          .from("deleghe")
+          .select(
+            `
+          id,
+          delegante_id,
+          data_delega,
+          delegante:membres!deleghe_delegante_id_fkey (id, nome, cognome)
+        `,
+          )
+          .eq("delegato_id", membre.id)
+          .eq("stato", "ATTIVA");
+
+        if (attivitaAperta.data_attivita) {
+          delegaQuery = delegaQuery.or(
+            `data_delega.is.null,data_delega.eq.${attivitaAperta.data_attivita}`,
+          );
+        }
+
+        const { data: delegaAttiva } = await delegaQuery
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (delegaAttiva) {
+          const nowIso = new Date().toISOString();
+          await supabase
+            .from("deleghe")
+            .update({ stato: "USATA", usata_at: nowIso, updated_at: nowIso })
+            .eq("id", delegaAttiva.id);
+
+          await supabase
+            .from("attivita")
+            .update({
+              numero_deleghe: (attivitaAperta.numero_deleghe || 0) + 1,
+            })
+            .eq("id", attivitaAperta.id);
+
+          delegaUsata = delegaAttiva;
+        }
+      }
+
       // 4. Logica Dinamica per Feedback e Email
       if (attivitaAperta.tipo === "DISTRIBUZIONE") {
+        const deleganteNome = delegaUsata?.delegante
+          ? `${delegaUsata.delegante.nome} ${delegaUsata.delegante.cognome}`
+          : null;
+
         await createLog(
-          "SCAN_SUCCESS",
-          `Ingresso registrato: N° ${numero} (Attività: ${attivitaAperta.tipo})`,
-          membre.id,
-          nomComplet,
+          delegaUsata ? "DELEGA_USATA" : "SCAN_SUCCESS",
+          deleganteNome
+            ? `Ingresso N° ${numero} + delega usata per ${deleganteNome} (delega_id=${delegaUsata.id})`
+            : `Ingresso registrato: N° ${numero} (Attività: ${attivitaAperta.tipo})`,
+          delegaUsata?.delegante_id || membre.id,
+          deleganteNome || nomComplet,
         );
 
         fetch("/api/notify-entry", {
@@ -1073,9 +1121,13 @@ export default function Dashboard() {
         }).catch((e) => console.error("Errore invio email conferma:", e));
 
         setFeedback({
-          name: nomComplet,
+          name: deleganteNome
+            ? `${nomComplet} (DELEGA: ${deleganteNome})`
+            : nomComplet,
           bgColor: "bg-green-600",
-          message: `ENTRATA VALIDA: N° ${numero}`,
+          message: deleganteNome
+            ? `ENTRATA VALIDA: N° ${numero} · RITIRO ANCHE PER ${deleganteNome}`
+            : `ENTRATA VALIDA: N° ${numero}`,
           icon: (
             <svg
               className="w-16 h-16 text-white mx-auto"
@@ -1093,7 +1145,6 @@ export default function Dashboard() {
           ),
         });
       } else {
-        // --- LOGICA RIUNIONE / EVENTO (Solo presenza, niente email, icona gigante) ---
         await createLog(
           "PRESENZA_REGISTRATA",
           `Presenza registrata (Attività: ${attivitaAperta.tipo})`,
@@ -1102,9 +1153,9 @@ export default function Dashboard() {
         );
 
         setFeedback({
-          name: nomComplet, // On garde le nom pour la validation visuelle
+          name: nomComplet,
           bgColor: "bg-green-600",
-          message: "", // Aucun texte "ENTRATA VALIDA"
+          message: "",
           icon: (
             <svg
               className="w-24 h-24 text-white mx-auto drop-shadow-lg"
@@ -1123,15 +1174,16 @@ export default function Dashboard() {
         });
       }
 
-      // Refresh lista locale
       fetchPrenotazioniOggi();
+      if (delegaUsata) {
+        loadDeleghe();
+      }
 
       setTimeout(() => setFeedback(null), 4000);
     }
   };
 
   const reSendSingleEmail = async (m) => {
-    // Feedback visivo immediato
     setFeedback({ type: "loading", message: `Invio in corso a ${m.nome}...` });
 
     try {
@@ -1161,15 +1213,29 @@ export default function Dashboard() {
   };
 
   const handleLogout = async () => {
-    await createLog("LOGOUT", "Uscita dal sistema");
-    localStorage.removeItem("unisp_user");
-    localStorage.removeItem("unisp_active_tab");
-    window.location.href = "/";
+    try {
+      await createLog("LOGOUT", "Uscita dal sistema");
+    } catch (err) {
+      console.error("Errore durante il salvataggio del log di logout:", err);
+    }
+
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error("Errore durante la disconnessione Supabase Auth:", error);
+      }
+    } catch (err) {
+      console.error("Errore imprevisto durante signOut:", err);
+    } finally {
+      localStorage.removeItem("unisp_user");
+      localStorage.removeItem("unisp_active_tab");
+      window.location.href = "/";
+    }
   };
 
   useEffect(() => {
     let scanner = null;
-    let isMounted = true; // Sécurité pour éviter de mettre à jour l'état si le composant est fermé
+    let isMounted = true;
 
     if (scanning && !manualInput) {
       scanner = new Html5Qrcode("reader");
@@ -1183,9 +1249,7 @@ export default function Dashboard() {
               setScanning(false);
             }
           },
-          (error) => {
-            // On ignore les erreurs de scan continu
-          },
+          () => {},
         )
         .catch((err) => console.error("Erreur caméra:", err));
     }
@@ -1194,14 +1258,12 @@ export default function Dashboard() {
       isMounted = false;
       if (scanner) {
         try {
-          // On vérifie que le scanner est bien actif avant de l'arrêter
           if (scanner.isScanning) {
             scanner
               .stop()
               .catch((err) => console.log("Arrêt scanner ignoré:", err));
           }
         } catch (err) {
-          // On étouffe l'erreur si la librairie se plaint "Cannot stop..."
           console.log("Le scanner n'était pas encore prêt à être arrêté.");
         }
       }
@@ -1209,20 +1271,16 @@ export default function Dashboard() {
   }, [scanning, manualInput]);
 
   const startScanner = async () => {
-    // 1. Recuperiamo la tipologia locale per fare una prima scrematura
     const tipologia = user?.tipologia_socio?.toUpperCase();
 
-    // 2. Se sei ADMIN o STAFF, apri subito la camera (non li facciamo aspettare)
     if (tipologia === "ADMIN" || tipologia === "STAFF") {
       setManualInput(false);
       setScanning(true);
       return;
     }
 
-    // 3. Se sei VOLONTARIO, facciamo il controllo LIVE su Supabase (Just-in-Time!)
     if (tipologia === "VOLONTARIO") {
       try {
-        // Interroghiamo il DB in tempo reale
         const { data, error } = await supabase
           .from("membres")
           .select("auth_scan_active, auth_scan_expires_at, tipologia_socio")
@@ -1231,12 +1289,10 @@ export default function Dashboard() {
 
         if (error) throw error;
 
-        // Aggiorniamo la memoria del telefono e lo stato React in silenzio
         const updatedUser = { ...user, ...data };
         localStorage.setItem("unisp_user", JSON.stringify(updatedUser));
         setUser(updatedUser);
 
-        // Ora usiamo i dati APPENA SCARICATI per verificare se può scansionare
         if (isAuthValid(updatedUser)) {
           setManualInput(false);
           setScanning(true);
@@ -1269,7 +1325,6 @@ export default function Dashboard() {
       return;
     }
 
-    // 4. Per tutti gli altri (PASSIVO, SCONOSCIUTO, ecc.), blocca e NON aprire nulla
     setModalAlert({
       title: "NON AUTORIZZATO",
       message:
@@ -1303,14 +1358,13 @@ export default function Dashboard() {
     setUser(parsed);
     const ruolo = parsed?.tipologia_socio?.toUpperCase();
 
-    // 1. TOUT LE MONDE (Staff, Admin ET Volontaires) a besoin de voir les passages d'aujourd'hui
     if (["STAFF", "ADMIN", "VOLONTARIO"].includes(ruolo)) {
       fetchPrenotazioniOggi();
     }
 
-    // 2. SEULS les Staff et Admin téléchargent les données lourdes et sensibles (Membres complets, Historique, etc.)
     if (["STAFF", "ADMIN"].includes(ruolo)) {
       fetchMembres();
+      loadDeleghe();
       supabase
         .from("alimenti")
         .select("*")
@@ -1324,7 +1378,6 @@ export default function Dashboard() {
 
   useEffect(() => {
     const handleBackButton = (e) => {
-      // Se c'è un modale aperto, lo chiudiamo e impediamo l'uscita dall'app
       if (
         selectedMembre ||
         showLogModal ||
@@ -1348,12 +1401,10 @@ export default function Dashboard() {
           setFeedback(null);
         }
 
-        // Reinseriamo uno stato fittizio per "riprendere" il controllo del tasto indietro
         window.history.pushState(null, null, window.location.pathname);
       }
     };
 
-    // Quando apriamo un modale, spingiamo uno stato nella cronologia
     if (
       selectedMembre ||
       showLogModal ||
@@ -1374,19 +1425,16 @@ export default function Dashboard() {
   if (!mounted || isProcessing) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center relative overflow-hidden">
-        {/* Barre de chargement horizontale minimale */}
         <div className="w-48 h-[3px] bg-slate-800 rounded-full overflow-hidden relative">
-          {/* L'animation de la barre bleue */}
           <div className="absolute top-0 left-0 h-full bg-blue-500 w-full animate-pulse shadow-[0_0_15px_rgba(59,130,246,0.6)]" />
         </div>
-
-        {/* Petit texte très discret en dessous */}
         <span className="mt-6 text-blue-500/40 text-[8px] font-black uppercase tracking-[0.4em]">
           Caricamento
         </span>
       </div>
     );
   }
+
   // --- BLOCAGE DE SÉCURITÉ POUR LES MEMBRES NON ACTIFS ---
   const isVolontarioOrPassivo = ["VOLONTARIO", "PASSIVO"].includes(
     user?.tipologia_socio?.toUpperCase(),
@@ -1437,13 +1485,14 @@ export default function Dashboard() {
       </div>
     );
   }
-  // --- FIN DU BLOCAGE DE SÉCURITÉ ---
-  const isStaff =
-    user?.tipologia_socio?.toUpperCase() === "STAFF" ||
-    user?.tipologia_socio?.toUpperCase() === "ADMIN";
-  const isAdmin = user?.tipologia_socio?.toUpperCase() === "ADMIN";
 
-  // LOGICA FILTRI DELLA LISTA ADMIN (Ricerca testuale e bottoni rapidi)
+  const ruoloCorrente = user?.tipologia_socio?.toUpperCase();
+  const isStaff = ruoloCorrente === "STAFF" || ruoloCorrente === "ADMIN";
+  const isAdmin = ruoloCorrente === "ADMIN";
+  const isVolontario = ruoloCorrente === "VOLONTARIO";
+  const isPassivo = ruoloCorrente === "PASSIVO";
+  const canViewOpsTabs = isStaff || isVolontario;
+
   const filteredMembres = membres.filter((m) => {
     const matchesSearch = `${m.nome} ${m.cognome}`
       .toLowerCase()
@@ -1459,9 +1508,8 @@ export default function Dashboard() {
       return matchesSearch && m.tipologia_socio?.toUpperCase() === "VOLONTARIO";
     if (filter === "ACCESSI") return matchesSearch && isAuthValid(m);
     return matchesSearch;
-  }); // <-- ATTENZIONE: Questo chiude il filtro della barra di ricerca
+  });
 
-  // CALCOLO TARGET PER IL MODALE EMAIL (Basato sulle checkbox cliccate)
   const membriTarget = membres.filter((m) => {
     const matchStato =
       filters.stati.length === 0 ||
@@ -1475,21 +1523,19 @@ export default function Dashboard() {
   const handleAvviaAttivita = async () => {
     setIsProcessing(true);
     try {
-      // Si "ALTRO" est sélectionné, on utilise la valeur tapée à la main
       const finalTipo =
         attivitaForm.tipo === "ALTRO"
           ? attivitaForm.tipoCustom.toUpperCase()
           : attivitaForm.tipo;
 
-      // 1. Sauvegarde dans la DB
-      const { data, error } = await supabase
+      const { error } = await supabase
         .from("attivita")
         .insert([
           {
             tipo: finalTipo,
             data_attivita: attivitaForm.data,
             ora_attivita: attivitaForm.ora,
-            luogo: attivitaForm.luogo, // <-- AJOUT DU LIEU ICI
+            luogo: attivitaForm.luogo,
             note: attivitaForm.note,
             stato: "APERTA",
           },
@@ -1499,13 +1545,11 @@ export default function Dashboard() {
 
       if (error) throw error;
 
-      // 2. Log de l'action
       await createLog(
         "AVVIA_ATTIVITA",
-        `Avviata nuova attività: ${finalTipo} presso ${attivitaForm.luogo}`, // <-- AJOUT DU LIEU AU LOG
+        `Avviata nuova attività: ${finalTipo} presso ${attivitaForm.luogo}`,
       );
 
-      // 3. Ferme le modal d'activité et prépare l'email
       setShowAttivitaModal(false);
       setEmailForm({
         subject: `Nuova ${finalTipo} in programma`,
@@ -1514,7 +1558,6 @@ export default function Dashboard() {
         }Grazie a ciascuno per il supporto \n\nUNISP – Ferrara`,
       });
 
-      // Reset du formulaire
       setAttivitaForm({
         tipo: "DISTRIBUZIONE",
         tipoCustom: "",
@@ -1554,7 +1597,6 @@ export default function Dashboard() {
     }
   };
 
-  // QUI INIZIA LA UI
   return (
     <Layout
       onLogoutClick={() => setShowExitModal(true)}
@@ -1567,6 +1609,7 @@ export default function Dashboard() {
         setShowAttivitaModal(false);
         setShowLogsExportModal(false);
       }}
+      onProfiloClick={() => setShowProfiloModal(true)}
       onMembriClick={() => {
         setActiveTab("membres");
         setShowMassEmailModal(false);
@@ -1589,46 +1632,38 @@ export default function Dashboard() {
       }}
     >
       <div className="space-y-6">
-        <nav className="bg-slate-900/90 border border-white/10 backdrop-blur-xl h-14 rounded-full px-2 flex items-center shadow-2xl sticky top-2 z-[90]">
-          {/* LOGO DEVIENT LE BOUTON DASHBOARD */}
-          <button
-            onClick={() => {
-              setActiveTab("dashboard");
-              setShowAttivitaModal(false);
-              setShowMassEmailModal(false);
-              setShowLogModal(false);
-              setShowLogsExportModal(false);
-            }}
-            className={`w-10 h-10 rounded-full bg-white flex items-center justify-center ml-1 flex-shrink-0 shadow-lg p-0.5 overflow-hidden transition-all active:scale-90 ${activeTab === "dashboard" ? "ring-2 ring-blue-500" : ""}`}
-          >
-            <Image
-              src="/logo-unisp.png"
-              alt="Home"
-              width={40}
-              height={40}
-              className="object-contain p-1"
-              priority
-            />
-          </button>
+        <SubNavBar
+          role={user?.tipologia_socio}
+          activeTab={activeTab}
+          onLogoClick={() => {
+            setActiveTab("dashboard");
+            setShowAttivitaModal(false);
+            setShowMassEmailModal(false);
+            setShowLogModal(false);
+            setShowLogsExportModal(false);
+          }}
+          onSelectTab={(tab) => setActiveTab(tab)}
+          onOpenArea={() => router.push("/area-riservata")}
+        />
 
-          <div className="flex grow justify-center gap-6 px-4">
-            {/* PRENOTAZIONI -> SCANS */}
+        {isStaff && (
+          <div className="flex justify-end">
             <button
-              onClick={() => setActiveTab("passages")}
-              className={`text-[10px] font-black uppercase tracking-widest transition-colors ${activeTab === "passages" ? "text-blue-500" : "text-slate-500 hover:text-slate-300"}`}
+              type="button"
+              onClick={() => {
+                setActiveTab("deleghe");
+                loadDeleghe();
+              }}
+              className={`px-4 py-2 rounded-full text-[10px] font-black uppercase tracking-widest transition-all ${
+                activeTab === "deleghe"
+                  ? "bg-blue-600 text-white"
+                  : "bg-white/5 text-slate-300 border border-white/10 hover:text-white"
+              }`}
             >
-              Prenotazioni
-            </button>
-
-            {/* DISTRIBUZIONE -> STOCK */}
-            <button
-              onClick={() => setActiveTab("distribuzione")}
-              className={`text-[10px] font-black uppercase tracking-widest transition-colors ${activeTab === "distribuzione" ? "text-blue-500" : "text-slate-500 hover:text-slate-300"}`}
-            >
-              Distribuzione
+              Deleghe
             </button>
           </div>
-        </nav>
+        )}
 
         {/* LOGICA D'AFFICHAGE DES ONGLETS */}
         {activeTab === "dashboard" ? (
@@ -1661,10 +1696,126 @@ export default function Dashboard() {
             createLog={createLog}
             triggerAutoEmail={triggerAutoEmail}
           />
+        ) : activeTab === "deleghe" ? (
+          <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-sm font-black uppercase tracking-widest text-white">
+                Registro Deleghe Distribuzione
+              </h2>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={delegaSearch}
+                  onChange={(e) => setDelegaSearch(e.target.value)}
+                  placeholder="Cerca delegante o delegato..."
+                  className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-blue-500"
+                />
+                <select
+                  value={delegaStatoFilter}
+                  onChange={(e) => setDelegaStatoFilter(e.target.value)}
+                  className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-blue-500"
+                >
+                  <option value="TUTTI">Tutti gli stati</option>
+                  <option value="ATTIVA">ATTIVA</option>
+                  <option value="USATA">USATA</option>
+                  <option value="REVOCATA">REVOCATA</option>
+                  <option value="SCADUTA">SCADUTA</option>
+                </select>
+              </div>
+            </div>
+
+            {delegheLoading ? (
+              <p className="text-xs text-slate-400 text-center py-8">
+                Caricamento deleghe...
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {delegheList
+                  .filter((d) => {
+                    if (
+                      delegaStatoFilter !== "TUTTI" &&
+                      d.stato !== delegaStatoFilter
+                    ) {
+                      return false;
+                    }
+                    const q = delegaSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    const hay = [
+                      d.delegante?.nome,
+                      d.delegante?.cognome,
+                      d.delegato?.nome,
+                      d.delegato?.cognome,
+                      d.delegante?.codice_qr,
+                      d.delegato?.codice_qr,
+                    ]
+                      .filter(Boolean)
+                      .join(" ")
+                      .toLowerCase();
+                    return hay.includes(q);
+                  })
+                  .map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex flex-wrap items-center justify-between gap-3 bg-white/5 border border-white/10 rounded-2xl px-4 py-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-white font-black uppercase">
+                          {d.delegante?.nome} {d.delegante?.cognome}
+                          <span className="text-slate-400 font-semibold mx-2">
+                            →
+                          </span>
+                          <span className="text-blue-400">
+                            {d.delegato?.nome} {d.delegato?.cognome}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Data delega:{" "}
+                          {d.data_delega
+                            ? d.data_delega.split("-").reverse().join("/")
+                            : "Qualsiasi"}
+                          {" · "}
+                          Creata:{" "}
+                          {new Date(d.created_at).toLocaleString("it-IT")}
+                          {d.usata_at
+                            ? ` · Usata: ${new Date(d.usata_at).toLocaleString("it-IT")}`
+                            : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
+                            d.stato === "ATTIVA"
+                              ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                              : d.stato === "USATA"
+                                ? "bg-blue-500/15 text-blue-400 border-blue-500/30"
+                                : "bg-slate-500/15 text-slate-300 border-white/10"
+                          }`}
+                        >
+                          {d.stato}
+                        </span>
+                        {d.stato === "ATTIVA" && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await revocaDelega(d.id);
+                              await loadDeleghe();
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 text-[10px] font-black uppercase tracking-widest hover:bg-red-600/30"
+                          >
+                            Revoca
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         ) : null}
       </div>
 
-      {!scanning && (
+      {!scanning && canViewOpsTabs && (
         <button
           onClick={startScanner}
           className="fixed bottom-8 right-8 w-16 h-16 bg-blue-600 rounded-full flex items-center justify-center shadow-xl z-50 active:scale-90 border border-white/10"
@@ -1725,7 +1876,8 @@ export default function Dashboard() {
                 onClick={() =>
                   setConfirmAction({
                     title: "Genera PDF",
-                    message: `Verrà generato un documento PDF con le tessere fedeltà di tutti i membri attivi.`,
+                    message:
+                      "Verrà generato un documento PDF con le tessere fedeltà di tutti i membri attivi.",
                     icon: (
                       <svg
                         className="w-10 h-10 mx-auto mb-4 text-purple-400 drop-shadow-[0_0_20px_rgba(168,85,247,0.7)]"
@@ -1807,7 +1959,6 @@ export default function Dashboard() {
             onClick={() => setShowAttivitaModal(false)}
           ></div>
           <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-md rounded-[3rem] shadow-2xl my-auto flex flex-col overflow-hidden">
-            {/* INTESTAZIONE */}
             <div className="p-8 border-b border-white/10 flex justify-between items-center bg-slate-900/50">
               <h2 className="text-white font-black uppercase tracking-[0.2em] text-sm">
                 {attivitaView === "list"
@@ -1832,7 +1983,6 @@ export default function Dashboard() {
             </div>
 
             <div className="p-8">
-              {/* === VISTA 1 : LA LISTA DELLE ATTIVITÀ === */}
               {attivitaView === "list" && (
                 <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-700 [&::-webkit-scrollbar-thumb]:rounded-full">
                   {listaAttivita.length === 0 ? (
@@ -1851,7 +2001,6 @@ export default function Dashboard() {
                               : "bg-slate-900/50 border-white/5 opacity-75"
                           }`}
                         >
-                          {/* Pallino di stato (Pulsing se Aperta) */}
                           <div
                             className={`absolute top-5 right-5 w-3 h-3 rounded-full ${isAperta ? "bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.8)] animate-pulse" : "bg-slate-600"}`}
                           ></div>
@@ -1867,66 +2016,20 @@ export default function Dashboard() {
                             </span>
                             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-bold text-slate-400 mt-1">
                               <span className="flex items-center gap-1">
-                                <svg
-                                  className="w-3.5 h-3.5"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="2"
-                                    d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                                  />
-                                </svg>
                                 {att.data_attivita
                                   ?.split("-")
                                   .reverse()
                                   .join("/")}
                               </span>
                               <span className="flex items-center gap-1">
-                                <svg
-                                  className="w-3.5 h-3.5"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="2"
-                                    d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                                  />
-                                </svg>
                                 {att.ora_attivita?.substring(0, 5)}
                               </span>
                               <span className="flex items-center gap-1 text-slate-500 w-full mt-1">
-                                <svg
-                                  className="w-3.5 h-3.5"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="2"
-                                    d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                                  />
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="2"
-                                    d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                                  />
-                                </svg>
                                 {att.luogo || "Sede Centrale"}
                               </span>
                             </div>
                           </div>
 
-                          {/* BOTTONE CHIUDI (Solo se aperta) */}
                           {isAperta && (
                             <button
                               onClick={() =>
@@ -1934,19 +2037,6 @@ export default function Dashboard() {
                               }
                               className="w-full mt-2 bg-red-500/10 border border-red-500/30 text-red-400 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all active:scale-95 flex items-center justify-center gap-2"
                             >
-                              <svg
-                                className="w-4 h-4"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth="2.5"
-                                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                                />
-                              </svg>
                               Chiudi Attività
                             </button>
                           )}
@@ -1957,10 +2047,8 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* === VISTA 2 : IL FORM DI CREAZIONE (Tuo codice intatto) === */}
               {attivitaView === "create" && (
                 <div className="space-y-4 animate-in slide-in-from-right duration-300">
-                  {/* TIPO DI ATTIVITÀ STYLISÉ */}
                   <div className="relative">
                     <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
                       Tipo di Attività
@@ -1980,19 +2068,6 @@ export default function Dashboard() {
                       <span className="capitalize">
                         {attivitaForm.tipo.toLowerCase()}
                       </span>
-                      <svg
-                        className={`w-4 h-4 transition-transform ${showTipoMenu ? "rotate-180 text-amber-400" : "text-slate-500"}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="3"
-                          d="M19 9l-7 7-7-7"
-                        />
-                      </svg>
                     </button>
 
                     {showTipoMenu && (
@@ -2001,7 +2076,7 @@ export default function Dashboard() {
                           className="fixed inset-0 z-[150]"
                           onClick={() => setShowTipoMenu(false)}
                         ></div>
-                        <div className="absolute top-full left-0 right-0 mt-2 bg-[#0f172a] border border-slate-700 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200 z-[200]">
+                        <div className="absolute top-full left-0 right-0 mt-2 bg-[#0f172a] border border-slate-700 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden z-[200]">
                           <div className="p-2 flex flex-col gap-1">
                             {[
                               {
@@ -2046,7 +2121,6 @@ export default function Dashboard() {
                     )}
                   </div>
 
-                  {/* INPUT CUSTOM "ALTRO" */}
                   <div
                     className={`overflow-hidden transition-all duration-300 ${attivitaForm.tipo === "ALTRO" ? "max-h-24 opacity-100" : "max-h-0 opacity-0"}`}
                   >
@@ -2064,51 +2138,25 @@ export default function Dashboard() {
                     />
                   </div>
 
-                  {/* LUOGO */}
                   <div>
                     <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
                       Luogo
                     </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                        <svg
-                          className="w-4 h-4 text-amber-500/50"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                          />
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                          />
-                        </svg>
-                      </div>
-                      <input
-                        type="text"
-                        placeholder="Es: Sede Centrale"
-                        value={attivitaForm.luogo}
-                        onChange={(e) =>
-                          setAttivitaForm({
-                            ...attivitaForm,
-                            luogo: e.target.value,
-                          })
-                        }
-                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl pl-10 pr-5 py-4 text-white outline-none focus:border-amber-500 transition-all font-bold text-sm"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      placeholder="Es: Sede Centrale"
+                      value={attivitaForm.luogo}
+                      onChange={(e) =>
+                        setAttivitaForm({
+                          ...attivitaForm,
+                          luogo: e.target.value,
+                        })
+                      }
+                      className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-amber-500 transition-all font-bold text-sm"
+                    />
                   </div>
 
-                  {/* DATA E ORA CUSTOM PICKERS */}
                   <div className="grid grid-cols-2 gap-3 relative z-[150]">
-                    {/* DATA PICKER */}
                     <div className="relative">
                       <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
                         Data
@@ -2119,34 +2167,20 @@ export default function Dashboard() {
                           setShowTimePicker(false);
                           setShowTipoMenu(false);
                         }}
-                        className={`w-full flex items-center justify-between gap-2 bg-slate-900 border ${showDatePicker ? "border-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.3)] text-white" : "border-white/10 text-slate-300 hover:border-amber-500/50 hover:bg-white/5"} rounded-2xl px-5 py-4 transition-all font-bold text-sm shadow-inner`}
+                        className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-white/10 text-slate-300 rounded-2xl px-5 py-4 font-bold text-sm"
                       >
                         <span>
                           {attivitaForm.data.split("-").reverse().join("/")}
                         </span>
-                        <svg
-                          className={`w-4 h-4 transition-colors ${showDatePicker ? "text-amber-500" : "text-slate-500"}`}
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2.5"
-                            d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                          />
-                        </svg>
                       </button>
 
-                      {/* CALENDRIER POPUP */}
                       {showDatePicker && (
                         <>
                           <div
                             className="fixed inset-0 z-[150]"
                             onClick={() => setShowDatePicker(false)}
                           ></div>
-                          <div className="absolute top-full left-0 mt-2 p-4 w-[260px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-[200] animate-in fade-in zoom-in-95 duration-200">
+                          <div className="absolute top-full left-0 mt-2 p-4 w-[260px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-2xl z-[200]">
                             <div className="flex justify-between items-center mb-4">
                               <button
                                 onClick={(e) => {
@@ -2159,21 +2193,9 @@ export default function Dashboard() {
                                     ),
                                   );
                                 }}
-                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 hover:bg-white/10 rounded-lg active:scale-90 transition-all"
+                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 rounded-lg"
                               >
-                                <svg
-                                  className="w-4 h-4"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="3"
-                                    d="M15 19l-7-7 7-7"
-                                  />
-                                </svg>
+                                &lt;
                               </button>
                               <span className="text-white font-black text-[10px] uppercase tracking-widest">
                                 {calendarView.toLocaleString("it-IT", {
@@ -2192,34 +2214,10 @@ export default function Dashboard() {
                                     ),
                                   );
                                 }}
-                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 hover:bg-white/10 rounded-lg active:scale-90 transition-all"
+                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 rounded-lg"
                               >
-                                <svg
-                                  className="w-4 h-4"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  viewBox="0 0 24 24"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    strokeWidth="3"
-                                    d="M9 5l7 7-7 7"
-                                  />
-                                </svg>
+                                &gt;
                               </button>
-                            </div>
-                            <div className="grid grid-cols-7 gap-1 text-center mb-2 border-b border-white/5 pb-2">
-                              {["Lu", "Ma", "Me", "Gi", "Ve", "Sa", "Do"].map(
-                                (d) => (
-                                  <span
-                                    key={d}
-                                    className="text-[8px] font-black text-slate-500"
-                                  >
-                                    {d}
-                                  </span>
-                                ),
-                              )}
                             </div>
                             <div className="grid grid-cols-7 gap-1 text-center">
                               {(() => {
@@ -2250,9 +2248,6 @@ export default function Dashboard() {
                                   const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
                                   const isSelected =
                                     attivitaForm.data === dateStr;
-                                  const isToday =
-                                    new Date().toISOString().split("T")[0] ===
-                                    dateStr;
                                   return (
                                     <button
                                       key={i}
@@ -2264,7 +2259,7 @@ export default function Dashboard() {
                                         });
                                         setShowDatePicker(false);
                                       }}
-                                      className={`w-7 h-7 rounded-full text-[10px] font-black transition-all flex items-center justify-center mx-auto ${isSelected ? "bg-amber-500 text-slate-900 shadow-[0_0_10px_rgba(245,158,11,0.5)] scale-110" : isToday ? "border border-amber-500/50 text-amber-400" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}
+                                      className={`w-7 h-7 rounded-full text-[10px] font-black flex items-center justify-center mx-auto ${isSelected ? "bg-amber-500 text-slate-900" : "text-slate-300 hover:bg-white/10"}`}
                                     >
                                       {d}
                                     </button>
@@ -2277,7 +2272,6 @@ export default function Dashboard() {
                       )}
                     </div>
 
-                    {/* ORA PICKER */}
                     <div className="relative">
                       <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
                         Ora
@@ -2288,36 +2282,19 @@ export default function Dashboard() {
                           setShowDatePicker(false);
                           setShowTipoMenu(false);
                         }}
-                        className={`w-full flex items-center justify-between gap-2 bg-slate-900 border ${showTimePicker ? "border-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.3)] text-white" : "border-white/10 text-slate-300 hover:border-amber-500/50 hover:bg-white/5"} rounded-2xl px-5 py-4 transition-all font-bold text-sm shadow-inner`}
+                        className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-white/10 text-slate-300 rounded-2xl px-5 py-4 font-bold text-sm"
                       >
                         <span>{attivitaForm.ora}</span>
-                        <svg
-                          className={`w-4 h-4 transition-colors ${showTimePicker ? "text-amber-500" : "text-slate-500"}`}
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2.5"
-                            d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                          />
-                        </svg>
                       </button>
 
-                      {/* HORLOGE POPUP */}
                       {showTimePicker && (
                         <>
                           <div
                             className="fixed inset-0 z-[150]"
                             onClick={() => setShowTimePicker(false)}
                           ></div>
-                          <div className="absolute top-full right-0 mt-2 p-4 w-[220px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-[200] flex gap-3 animate-in fade-in zoom-in-95 duration-200">
-                            <div className="flex-1 h-48 overflow-y-auto pr-1 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-slate-700 [&::-webkit-scrollbar-thumb]:rounded-full scroll-smooth">
-                              <p className="text-[8px] font-black text-slate-500 text-center mb-3 uppercase tracking-widest sticky top-0 bg-[#0f172a] pb-1">
-                                Ore
-                              </p>
+                          <div className="absolute top-full right-0 mt-2 p-4 w-[220px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-2xl z-[200] flex gap-3">
+                            <div className="flex-1 h-48 overflow-y-auto pr-1">
                               {Array.from({ length: 24 }, (_, i) =>
                                 String(i).padStart(2, "0"),
                               ).map((h) => (
@@ -2330,19 +2307,13 @@ export default function Dashboard() {
                                       ora: `${h}:${attivitaForm.ora.split(":")[1] || "00"}`,
                                     });
                                   }}
-                                  className={`w-full py-2.5 mb-1.5 rounded-xl text-[12px] font-black transition-all ${attivitaForm.ora.startsWith(h) ? "bg-amber-500 text-slate-900 shadow-md" : "text-slate-400 hover:bg-white/10 hover:text-white"}`}
+                                  className="w-full py-2 mb-1 rounded-xl text-[12px] font-black text-slate-300 hover:bg-white/10"
                                 >
                                   {h}
                                 </button>
                               ))}
                             </div>
-                            <div className="flex flex-col justify-center text-slate-600 font-black pb-4 text-xl">
-                              :
-                            </div>
-                            <div className="flex-1 h-48 overflow-y-auto pr-1 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:bg-slate-700 [&::-webkit-scrollbar-thumb]:rounded-full scroll-smooth">
-                              <p className="text-[8px] font-black text-slate-500 text-center mb-3 uppercase tracking-widest sticky top-0 bg-[#0f172a] pb-1">
-                                Min
-                              </p>
+                            <div className="flex-1 h-48 overflow-y-auto pr-1">
                               {Array.from({ length: 60 }, (_, i) =>
                                 String(i).padStart(2, "0"),
                               ).map((m) => (
@@ -2356,7 +2327,7 @@ export default function Dashboard() {
                                     });
                                     setShowTimePicker(false);
                                   }}
-                                  className={`w-full py-2.5 mb-1.5 rounded-xl text-[12px] font-black transition-all ${attivitaForm.ora.endsWith(`:${m}`) ? "bg-amber-500 text-slate-900 shadow-md" : "text-slate-400 hover:bg-white/10 hover:text-white"}`}
+                                  className="w-full py-2 mb-1 rounded-xl text-[12px] font-black text-slate-300 hover:bg-white/10"
                                 >
                                   {m}
                                 </button>
@@ -2368,7 +2339,6 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  {/* NOTE */}
                   <div className="pt-2">
                     <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
                       Note (Opzionale)
@@ -2383,18 +2353,17 @@ export default function Dashboard() {
                           note: e.target.value,
                         })
                       }
-                      className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-amber-500 transition-all text-sm"
+                      className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-amber-500 text-sm"
                     ></textarea>
                   </div>
 
-                  {/* BOTTONE AVVIA */}
                   <button
                     onClick={handleAvviaAttivita}
                     disabled={
                       attivitaForm.tipo === "ALTRO" &&
                       !attivitaForm.tipoCustom.trim()
                     }
-                    className="w-full bg-amber-500 disabled:opacity-50 py-4 mt-6 rounded-2xl font-black text-slate-900 uppercase text-[10px] tracking-widest active:scale-95 transition-all shadow-[0_0_20px_rgba(245,158,11,0.3)]"
+                    className="w-full bg-amber-500 disabled:opacity-50 py-4 mt-6 rounded-2xl font-black text-slate-900 uppercase text-[10px] tracking-widest active:scale-95 transition-all"
                   >
                     Avvia Attività
                   </button>
@@ -2402,14 +2371,13 @@ export default function Dashboard() {
               )}
             </div>
 
-            {/* FOOTER MODALE (Pulsante di chiusura generale) */}
             <div className="p-6 border-t border-white/5 bg-slate-900/30">
               <button
                 onClick={() => {
                   setShowAttivitaModal(false);
                   setShowLogModal(true);
                 }}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5 active:scale-95 transition-all"
+                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5"
               >
                 Torna al Pannello
               </button>
@@ -2454,21 +2422,6 @@ export default function Dashboard() {
                       title: "Mese Mancante",
                       message:
                         "Seleziona almeno un mese dalla griglia qui sotto per scaricare i log.",
-                      icon: (
-                        <svg
-                          className="w-10 h-10 mx-auto mb-4 text-amber-400 drop-shadow-[0_0_20px_rgba(251,191,36,0.7)]"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="1.5"
-                            d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                          />
-                        </svg>
-                      ),
                       color: "amber",
                       onConfirm: () => setConfirmAction(null),
                     });
@@ -2476,22 +2429,8 @@ export default function Dashboard() {
                   }
                   setConfirmAction({
                     title: "Download Log",
-                    message: `Stai per scaricare i registri attività per i mesi selezionati.`,
-                    icon: (
-                      <svg
-                        className="w-10 h-10 mx-auto mb-4 text-emerald-400 drop-shadow-[0_0_20px_rgba(52,211,153,0.7)]"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.5"
-                          d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"
-                        />
-                      </svg>
-                    ),
+                    message:
+                      "Stai per scaricare i registri attività per i mesi selezionati.",
                     color: "emerald",
                     onConfirm: () => {
                       downloadMonthlyLogs();
@@ -2499,21 +2438,8 @@ export default function Dashboard() {
                     },
                   });
                 }}
-                className="w-full bg-emerald-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest active:scale-95 transition-all shadow-lg shadow-emerald-900/20 flex items-center justify-center gap-3"
+                className="w-full bg-emerald-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest"
               >
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2.5"
-                    d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                  />
-                </svg>
                 Scarica file log
               </button>
               <button
@@ -2521,7 +2447,7 @@ export default function Dashboard() {
                   setShowLogsExportModal(false);
                   setShowLogModal(true);
                 }}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-400 uppercase text-[10px] border border-white/10 active:scale-95 transition-all"
+                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-400 uppercase text-[10px] border border-white/10"
               >
                 Indietro
               </button>
@@ -2532,7 +2458,7 @@ export default function Dashboard() {
 
       {/* MODALE LOGOUT */}
       {showExitModal && (
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-6 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-6">
           <div
             className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
             onClick={() => setShowExitModal(false)}
@@ -2544,7 +2470,7 @@ export default function Dashboard() {
             <div className="flex flex-col gap-3 mt-8">
               <button
                 onClick={handleLogout}
-                className="w-full bg-red-600 py-4 rounded-2xl font-black text-white uppercase tracking-widest active:scale-95 transition-all"
+                className="w-full bg-red-600 py-4 rounded-2xl font-black text-white uppercase tracking-widest"
               >
                 Sì, Esci
               </button>
@@ -2596,8 +2522,6 @@ export default function Dashboard() {
                   return null;
 
                 const isLink = typeof v === "string" && v.startsWith("http");
-
-                // 1. NUOVA LOGICA: Controllo se il campo è tra quelli modificabili e se l'utente è ADMIN
                 const isEditableByAdmin =
                   isAdmin &&
                   ["email", "telefono", "matricola", "nome_corso"].includes(k);
@@ -2611,7 +2535,6 @@ export default function Dashboard() {
                       <p className="text-[9px] uppercase text-blue-400 font-black">
                         {k.replace(/_/g, " ")}
                       </p>
-                      {/* 2. Mostriamo una piccola etichetta visiva per l'admin */}
                       {isEditableByAdmin && (
                         <span className="text-[7px] text-slate-500 uppercase font-bold tracking-widest">
                           Modificabile
@@ -2660,7 +2583,6 @@ export default function Dashboard() {
                         )}
                       </select>
                     ) : isEditableByAdmin ? (
-                      /* 3. INPUT MODIFICABILE PER L'ADMIN (Salva quando si clicca fuori "onBlur") */
                       <input
                         type="text"
                         defaultValue={v || ""}
@@ -2680,6 +2602,7 @@ export default function Dashboard() {
                       <a
                         href={v}
                         target="_blank"
+                        rel="noreferrer"
                         className="text-green-500 text-sm font-medium break-all"
                       >
                         Vedi Documento
@@ -2690,21 +2613,6 @@ export default function Dashboard() {
                           setConfirmAction({
                             title: "Chiamata Rapida",
                             message: `Vuoi avviare una telefonata verso ${selectedMembre.nome} ${selectedMembre.cognome}?`,
-                            icon: (
-                              <svg
-                                className="w-10 h-10 mx-auto mb-4 text-blue-400"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth="1.5"
-                                  d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.387a12.035 12.035 0 01-7.108-7.108c-.155-.441.011-.928.387-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z"
-                                />
-                              </svg>
-                            ),
                             color: "blue",
                             onConfirm: () => {
                               window.location.href = `tel:${v}`;
@@ -2712,7 +2620,7 @@ export default function Dashboard() {
                             },
                           })
                         }
-                        className="text-blue-400 text-sm font-bold hover:text-blue-300 transition-colors group"
+                        className="text-blue-400 text-sm font-bold"
                       >
                         {v}
                       </button>
@@ -2722,21 +2630,6 @@ export default function Dashboard() {
                           setConfirmAction({
                             title: "Invia Email",
                             message: `Aprire il client di posta per scrivere a ${v}?`,
-                            icon: (
-                              <svg
-                                className="w-10 h-10 mx-auto mb-4 text-blue-400"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth="1.5"
-                                  d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"
-                                />
-                              </svg>
-                            ),
                             color: "blue",
                             onConfirm: () => {
                               setConfirmAction(null);
@@ -2745,7 +2638,7 @@ export default function Dashboard() {
                             },
                           })
                         }
-                        className="text-blue-400 text-sm font-bold hover:text-blue-300 transition-colors group break-all text-left"
+                        className="text-blue-400 text-sm font-bold break-all text-left"
                       >
                         {v}
                       </button>
@@ -2757,6 +2650,7 @@ export default function Dashboard() {
                   </div>
                 );
               })}
+
               {/* SEZIONE AZIONI TESSERA SINGOLA */}
               <div className="mt-6">
                 {selectedMembre.stato === "ATTIVO" && (
@@ -2765,21 +2659,6 @@ export default function Dashboard() {
                       setConfirmAction({
                         title: "Genera e Invia",
                         message: `Vuoi generare la tessera per ${selectedMembre.nome} e inviarla subito via email?`,
-                        icon: (
-                          <svg
-                            className="w-12 h-12 mx-auto text-purple-400"
-                            fill="none"
-                            stroke="currentColor"
-                            viewBox="0 0 24 24"
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth="1.5"
-                              d="M15 9h3.75M15 12h3.75M15 15h3.75M4.5 19.5h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5zm6-10.125a1.875 1.875 0 11-3.75 0 1.875 1.875 0 013.75 0zm1.294 6.336a6.721 6.721 0 01-3.17.789 6.721 6.721 0 01-3.168-.789 3.376 3.376 0 016.338 0z"
-                            />
-                          </svg>
-                        ),
                         color: "purple",
                         onConfirm: () => {
                           handleSingleCardGeneration(selectedMembre);
@@ -2787,21 +2666,8 @@ export default function Dashboard() {
                         },
                       })
                     }
-                    className="w-full bg-purple-600/10 border border-purple-500/30 py-4 rounded-2xl font-black text-purple-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
+                    className="w-full bg-purple-600/10 border border-purple-500/30 py-4 rounded-2xl font-black text-purple-400 uppercase text-[10px] tracking-widest"
                   >
-                    <svg
-                      className="w-4 h-4"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="2.5"
-                        d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"
-                      />
-                    </svg>
                     Genera e Invia Tessera
                   </button>
                 )}
@@ -2822,17 +2688,15 @@ export default function Dashboard() {
 
       {/* FEEDBACK SCANNER / GENERAZIONE / INVIO */}
       {feedback && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6 animate-in fade-in duration-500">
+        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6">
           <div
             className="absolute inset-0 bg-slate-950/80 backdrop-blur-2xl"
-            // Permettiamo di chiudere cliccando fuori SOLO se non sta caricando
             onClick={() => feedback.type !== "loading" && setFeedback(null)}
           ></div>
 
           <div
-            className={`relative ${feedback.bgColor || "bg-slate-900"} w-full max-w-sm rounded-[3.5rem] p-10 shadow-2xl border border-white/30 text-center transition-all`}
+            className={`relative ${feedback.bgColor || "bg-slate-900"} w-full max-w-sm rounded-[3.5rem] p-10 shadow-2xl border border-white/30 text-center`}
           >
-            {/* ICONA O SPINNER */}
             <div className="text-7xl mb-6 flex justify-center">
               {feedback.type === "loading" ? (
                 <div className="w-16 h-16 border-4 border-white/20 border-t-white rounded-full animate-spin"></div>
@@ -2841,21 +2705,18 @@ export default function Dashboard() {
               )}
             </div>
 
-            {/* NOME DEL MEMBRO O TITOLO OPERAZIONE */}
             <h3 className="text-white text-xs font-black uppercase mb-4 opacity-70">
               {feedback.name}
             </h3>
 
-            {/* MESSAGGIO DI STATO */}
             <p className="text-white text-2xl font-black uppercase tracking-tighter mb-2 leading-none">
               {feedback.message}
             </p>
 
-            {/* TASTO CONTINUA: Appare solo se l'operazione è FINITA (success o error) */}
             {feedback.type !== "loading" ? (
               <button
                 onClick={() => setFeedback(null)}
-                className="mt-12 bg-white text-slate-900 px-10 py-4 rounded-full text-[11px] font-black uppercase shadow-xl active:scale-95 transition-transform"
+                className="mt-12 bg-white text-slate-900 px-10 py-4 rounded-full text-[11px] font-black uppercase shadow-xl"
               >
                 Continua
               </button>
@@ -2869,17 +2730,16 @@ export default function Dashboard() {
       )}
 
       {showMassEmailModal && (
-        <div className="fixed inset-0 z-[2000] flex items-start pt-28 justify-center p-4 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[2000] flex items-start pt-28 justify-center p-4">
           <div
             className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
             onClick={() => {
               setShowMassEmailModal(false);
-              setShowLogModal(true); // Riapre il menu Admin
+              setShowLogModal(true);
             }}
           ></div>
 
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-lg rounded-[3rem] p-8 shadow-2xl overflow-hidden overflow-y-auto max-h-[80vh]">
-            {/* INTESTAZIONE E FILTRI */}
+          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-lg rounded-[3rem] p-8 shadow-2xl overflow-y-auto max-h-[80vh]">
             <div className="text-center mb-6">
               <h2 className="text-white font-black text-xl uppercase tracking-tighter">
                 Nuova Comunicazione
@@ -2890,7 +2750,7 @@ export default function Dashboard() {
                   : `Target: ${membriTarget.length} Membri Selezionati`}
               </p>
             </div>
-            {/* FILTRI (Cachés si on est en mode "Single Email") */}
+
             {!singleEmailTarget && (
               <div className="space-y-4 mb-6">
                 <div>
@@ -2909,7 +2769,7 @@ export default function Dashboard() {
                               : [...filters.stati, s],
                           })
                         }
-                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black transition-all border truncate ${
+                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black border truncate ${
                           filters.stati.includes(s)
                             ? "bg-blue-600 border-blue-500 text-white"
                             : "bg-white/5 border-white/10 text-slate-400"
@@ -2937,7 +2797,7 @@ export default function Dashboard() {
                               : [...filters.ruoli, r],
                           })
                         }
-                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black transition-all border truncate ${
+                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black border truncate ${
                           filters.ruoli.includes(r)
                             ? "bg-emerald-600 border-emerald-500 text-white"
                             : "bg-white/5 border-white/10 text-slate-400"
@@ -2951,7 +2811,6 @@ export default function Dashboard() {
               </div>
             )}
 
-            {/* 2. DA QUI IN POI CONTINUA IL RESTO DEL TUO FORM (Subject, Message, File) */}
             <div className="space-y-5">
               <div>
                 <label className="text-[10px] font-black text-blue-400 uppercase ml-2 mb-2 block">
@@ -2960,7 +2819,7 @@ export default function Dashboard() {
                 <input
                   type="text"
                   placeholder="Inserisci l'oggetto..."
-                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 transition-all font-bold"
+                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 font-bold"
                   value={emailForm.subject}
                   onChange={(e) =>
                     setEmailForm({ ...emailForm, subject: e.target.value })
@@ -2968,9 +2827,6 @@ export default function Dashboard() {
                 />
               </div>
 
-              {/* ... e così via fino alla fine del modale */}
-
-              {/* Campo Messaggio */}
               <div>
                 <label className="text-[10px] font-black text-blue-400 uppercase ml-2 mb-2 block">
                   Messaggio
@@ -2978,7 +2834,7 @@ export default function Dashboard() {
                 <textarea
                   rows="5"
                   placeholder="Ti scriviamo per..."
-                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 transition-all text-sm leading-relaxed"
+                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 text-sm leading-relaxed"
                   value={emailForm.message}
                   onChange={(e) =>
                     setEmailForm({ ...emailForm, message: e.target.value })
@@ -2986,14 +2842,12 @@ export default function Dashboard() {
                 ></textarea>
               </div>
 
-              {/* AREA UPLOAD MULTI-FILE */}
               <div className="space-y-3">
                 <label className="text-[10px] font-black text-blue-400 uppercase ml-2 block">
                   Allega Documenti
                 </label>
 
                 <div className="relative">
-                  {/* L'input est maintenant 'multiple' et utilise handleFileChange */}
                   <input
                     type="file"
                     id="fileUpload"
@@ -3002,68 +2856,37 @@ export default function Dashboard() {
                     onChange={handleFileChange}
                   />
 
-                  {/* Bouton pour ajouter */}
                   <label
                     htmlFor="fileUpload"
-                    className="w-full flex items-center justify-center gap-3 p-4 rounded-2xl border-2 border-dashed transition-all cursor-pointer border-white/10 bg-white/5 hover:border-blue-500/50"
+                    className="w-full flex items-center justify-center gap-3 p-4 rounded-2xl border-2 border-dashed cursor-pointer border-white/10 bg-white/5 hover:border-blue-500/50"
                   >
-                    <svg
-                      className="w-5 h-5 text-slate-400"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="2"
-                        d="M12 4v16m8-8H4"
-                      />
-                    </svg>
                     <span className="text-[10px] font-black uppercase text-slate-400">
                       Aggiungi File
                     </span>
                   </label>
 
-                  {/* LISTE DES FICHIERS SÉLECTIONNÉS */}
                   {selectedFiles.length > 0 && (
                     <div className="mt-4 space-y-2 max-h-32 overflow-y-auto pr-1">
                       {selectedFiles.map((file, index) => (
                         <div
                           key={index}
-                          className="flex items-center justify-between bg-slate-800/50 p-3 rounded-xl border border-white/5 group"
+                          className="flex items-center justify-between bg-slate-800/50 p-3 rounded-xl border border-white/5"
                         >
-                          <div className="flex items-center gap-3 overflow-hidden">
-                            <svg
-                              className="w-5 h-5 text-emerald-400 shrink-0"
-                              fill="none"
-                              stroke="currentColor"
-                              viewBox="0 0 24 24"
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth="2"
-                                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                              />
-                            </svg>
-                            <div className="flex flex-col text-left truncate">
-                              <span className="text-[10px] font-black uppercase truncate text-emerald-400">
-                                {file.name}
-                              </span>
-                              <span className="text-[8px] text-slate-500 uppercase tracking-widest">
-                                {(file.size / 1024 / 1024).toFixed(2)} MB
-                              </span>
-                            </div>
+                          <div className="flex flex-col text-left truncate">
+                            <span className="text-[10px] font-black uppercase truncate text-emerald-400">
+                              {file.name}
+                            </span>
+                            <span className="text-[8px] text-slate-500 uppercase tracking-widest">
+                              {(file.size / 1024 / 1024).toFixed(2)} MB
+                            </span>
                           </div>
 
-                          {/* Bouton Supprimer */}
                           <button
                             onClick={(e) => {
                               e.preventDefault();
                               removeFile(index);
                             }}
-                            className="w-6 h-6 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center font-bold shrink-0 hover:bg-red-500 hover:text-white transition-colors"
+                            className="w-6 h-6 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center font-bold shrink-0"
                           >
                             &times;
                           </button>
@@ -3074,7 +2897,6 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Pulsanti Azione */}
               <div className="grid grid-cols-2 gap-3 pt-4">
                 <button
                   onClick={() => {
@@ -3088,7 +2910,7 @@ export default function Dashboard() {
                 </button>
                 <button
                   onClick={handleStartMassSending}
-                  className="bg-blue-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest shadow-lg shadow-blue-900/40 active:scale-95 transition-all"
+                  className="bg-blue-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest"
                 >
                   Invia
                 </button>
@@ -3154,13 +2976,12 @@ export default function Dashboard() {
       )}
 
       {modalAlert && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6">
           <div
             className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
             onClick={() => setModalAlert(null)}
           ></div>
-          <div className="relative glass bg-slate-900 border border-red-500/50 w-full max-w-sm rounded-[3rem] p-8 text-center shadow-2xl shadow-red-900/20">
-            {" "}
+          <div className="relative glass bg-slate-900 border border-red-500/50 w-full max-w-sm rounded-[3rem] p-8 text-center shadow-2xl">
             <div className="text-6xl mb-4">{modalAlert.icon}</div>
             <h2 className="text-white font-black text-xl mb-3">
               {modalAlert.title}
@@ -3175,20 +2996,15 @@ export default function Dashboard() {
           </div>
         </div>
       )}
-      {/* MODALE DI CONFERMA DESIGNER */}
+
       {confirmAction && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-6 animate-in fade-in zoom-in duration-300">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-6">
           <div
             className="absolute inset-0 bg-slate-950/80 backdrop-blur-md"
             onClick={() => setConfirmAction(null)}
           ></div>
 
           <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-xs rounded-[3rem] p-8 text-center shadow-2xl overflow-hidden">
-            {/* Glow d'accento dietro l'icona */}
-            <div
-              className={`absolute -top-10 left-1/2 -translate-x-1/2 w-32 h-32 blur-3xl opacity-20 bg-${confirmAction.color}-500`}
-            ></div>
-
             <div className="text-5xl mb-4 relative">{confirmAction.icon}</div>
 
             <h3 className="text-white font-black text-xl uppercase tracking-tighter mb-2">
@@ -3202,10 +3018,10 @@ export default function Dashboard() {
             <div className="flex flex-col gap-3">
               <button
                 onClick={confirmAction.onConfirm}
-                className={`w-full py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-[0.2em] shadow-lg active:scale-95 transition-all ${
+                className={`w-full py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-[0.2em] shadow-lg ${
                   confirmAction.color === "blue"
-                    ? "bg-blue-600 shadow-blue-900/40"
-                    : "bg-purple-600 shadow-purple-900/40"
+                    ? "bg-blue-600"
+                    : "bg-purple-600"
                 }`}
               >
                 Conferma Operazione
@@ -3213,11 +3029,58 @@ export default function Dashboard() {
 
               <button
                 onClick={() => setConfirmAction(null)}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5 active:scale-95 transition-all"
+                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5"
               >
                 Annulla
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {showProfiloModal && user && (
+        <div className="fixed inset-0 z-[2500] flex items-center justify-center p-6">
+          <div
+            className="absolute inset-0 bg-slate-950/85 backdrop-blur-md"
+            onClick={() => setShowProfiloModal(false)}
+          />
+          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-md rounded-[2.5rem] p-6 space-y-3 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b border-white/10 pb-3">
+              <h2 className="text-white font-black uppercase text-sm tracking-widest">
+                Il Mio Profilo
+              </h2>
+              <button
+                onClick={() => setShowProfiloModal(false)}
+                className="text-slate-400 hover:text-white text-2xl leading-none"
+              >
+                &times;
+              </button>
+            </div>
+            {[
+              ["Nome", user.nome],
+              ["Cognome", user.cognome],
+              ["Email", user.email],
+              ["Telefono", user.telefono],
+              ["Codice Fiscale", user.codice_fiscale],
+              ["Ruolo", user.tipologia_socio],
+              ["Stato", user.stato],
+            ].map(([label, val]) => (
+              <div
+                key={label}
+                className="flex justify-between bg-white/5 px-4 py-3 rounded-2xl text-xs border border-white/5"
+              >
+                <span className="text-slate-400 uppercase font-bold text-[10px]">
+                  {label}
+                </span>
+                <span className="text-white font-semibold">{val || "-"}</span>
+              </div>
+            ))}
+            <button
+              onClick={() => setShowProfiloModal(false)}
+              className="w-full bg-blue-600 py-3.5 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest mt-2"
+            >
+              Chiudi
+            </button>
           </div>
         </div>
       )}

@@ -8,19 +8,89 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [isShaking, setIsShaking] = useState(false);
-  const router = useRouter();
   const [isChecking, setIsChecking] = useState(true);
+  const router = useRouter();
+
+  // Recupera il profilo in public.membres tramite auth_user_id (con fallback su email)
+  const fetchAndLinkProfile = async (authUser) => {
+    const cleanEmail = authUser.email?.trim().toLowerCase();
+
+    // 1. Tentativo principale tramite auth_user_id
+    let { data: profile, error: profileError } = await supabase
+      .from("membres")
+      .select("*")
+      .eq("auth_user_id", authUser.id)
+      .maybeSingle();
+
+    if (profileError) {
+      throw new Error("Errore durante il recupero del profilo membro");
+    }
+
+    // 2. Fallback su email e collegamento automatico di auth_user_id
+    if (!profile && cleanEmail) {
+      const { data: byEmail, error: emailError } = await supabase
+        .from("membres")
+        .select("*")
+        .ilike("email", cleanEmail)
+        .maybeSingle();
+
+      if (emailError) {
+        throw new Error("Errore durante la ricerca del profilo via email");
+      }
+
+      if (byEmail) {
+        const { data: linked, error: linkError } = await supabase
+          .from("membres")
+          .update({ auth_user_id: authUser.id })
+          .eq("id", byEmail.id)
+          .select("*")
+          .single();
+
+        if (linkError) {
+          throw new Error("Impossibile collegare auth_user_id al profilo");
+        }
+        profile = linked;
+      }
+    }
+
+    return profile;
+  };
 
   useEffect(() => {
-    const storedUser = localStorage.getItem("unisp_user");
-    if (storedUser) {
-      router.replace("/dashboard");
-    } else {
-      setIsChecking(false);
-    }
+    let active = true;
+
+    const checkSession = async () => {
+      try {
+        const { data, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError || !data?.session?.user) {
+          localStorage.removeItem("unisp_user");
+          if (active) setIsChecking(false);
+          return;
+        }
+
+        const profile = await fetchAndLinkProfile(data.session.user);
+        if (!profile || profile.stato !== "ATTIVO") {
+          localStorage.removeItem("unisp_user");
+          if (active) setIsChecking(false);
+          return;
+        }
+
+        localStorage.setItem("unisp_user", JSON.stringify(profile));
+        router.replace("/dashboard");
+      } catch (err) {
+        console.error("Errore controllo sessione:", err);
+        localStorage.removeItem("unisp_user");
+        if (active) setIsChecking(false);
+      }
+    };
+
+    checkSession();
+    return () => {
+      active = false;
+    };
   }, [router]);
 
-  // --- FUNZIONE DI LOGGING ---
+  // Registra un evento nella tabella logs
   const createLog = async (
     action,
     operatorId,
@@ -45,47 +115,76 @@ export default function Login() {
     }
   };
 
+  const triggerShake = (message) => {
+    setError(message);
+    setIsShaking(true);
+    setTimeout(() => setIsShaking(false), 500);
+  };
+
   const attemptLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError("");
 
-    try {
-      const { data, error: dbError } = await supabase
-        .from("membres")
-        .select("*")
-        .ilike("email", email.trim())
-        .single();
+    const cleanEmail = email.trim().toLowerCase();
 
-      // LOG FALLIMENTO: Utente non trovato o password errata
-      if (dbError || !data || data.password !== password) {
+    try {
+      // 1. Autenticazione tramite Supabase Auth
+      const { data: authData, error: authError } =
+        await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
+
+      if (authError || !authData?.user) {
         await createLog(
           "LOGIN_FAILED",
           null,
           "SYSTEM",
-          `Tentativo di accesso fallito per l'email: ${email.trim()}`,
+          `Tentativo di accesso fallito per l'email: ${cleanEmail}`,
         );
         throw new Error("Credenziali non valide");
       }
 
-      // Se arriva qui, IL LOGIN E' VALIDO
-      // LOG SUCCESSO
+      // 2. Recupero profilo applicativo in public.membres
+      const profile = await fetchAndLinkProfile(authData.user);
+
+      if (!profile) {
+        await supabase.auth.signOut();
+        await createLog(
+          "LOGIN_FAILED",
+          null,
+          "SYSTEM",
+          `Profilo membres non trovato per auth_user_id: ${authData.user.id}`,
+        );
+        throw new Error("Profilo associativo non trovato");
+      }
+
+      // 3. Controllo stato del socio
+      if (profile.stato !== "ATTIVO") {
+        await supabase.auth.signOut();
+        await createLog(
+          "LOGIN_BLOCKED",
+          profile.id,
+          `${profile.nome} ${profile.cognome}`,
+          `Accesso bloccato per stato: ${profile.stato}`,
+        );
+        throw new Error(`Account non attivo (stato: ${profile.stato})`);
+      }
+
+      // 4. Log successo, sincronizzazione localStorage e redirect
       await createLog(
         "LOGIN_SUCCESS",
-        data.id,
-        `${data.nome} ${data.cognome}`,
-        `Accesso effettuato correttamente (${data.tipologia_socio})`,
+        profile.id,
+        `${profile.nome} ${profile.cognome}`,
+        `Accesso effettuato correttamente (${profile.tipologia_socio})`,
       );
 
-      // Salvataggio sessione e reindirizzamento
-      localStorage.setItem("unisp_user", JSON.stringify(data));
+      localStorage.setItem("unisp_user", JSON.stringify(profile));
       router.replace("/dashboard");
     } catch (err) {
-      setError(err.message);
-      setIsShaking(true);
-      setTimeout(() => setIsShaking(false), 500);
+      triggerShake(err.message || "Errore di accesso");
     } finally {
-      // Imposta sempre loading a false, sia in caso di successo che di errore
       setLoading(false);
     }
   };
@@ -141,6 +240,15 @@ export default function Login() {
             {loading ? "VERIFICA IN CORSO..." : "ACCEDI"}
           </button>
         </form>
+        <div className="pt-2">
+          <a
+            href="/registrazione"
+            className="text-slate-400 text-xs hover:text-blue-400 transition-colors"
+          >
+            Non hai un account? <span className="font-bold underline">Registrati</span>
+          </a>
+        </div>
+
       </div>
       <style jsx>{`
         @keyframes shake {

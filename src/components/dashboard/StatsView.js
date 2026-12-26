@@ -31,27 +31,39 @@ export default function StatsView({
   setAlimenti,
   currentUser,
 }) {
+  // Normalizza l'array passaggi per evitare errori se è null o undefined
+  const safePassaggi = Array.isArray(passaggi) ? passaggi : [];
+
   // --- 1. TREND PRESENZE (Area Chart) ---
   const dataAffluenza = useMemo(() => {
-    const perData = passaggi.reduce((acc, p) => {
-      const d = new Date(p.scanned_at).toLocaleDateString("it-IT", {
+    const perData = safePassaggi.reduce((acc, p) => {
+      // Supporta sia il vecchio campo scanned_at che checked_in_at
+      const rawDate = p?.scanned_at ?? p?.checked_in_at;
+      if (!rawDate) return acc;
+
+      const parsedDate = new Date(rawDate);
+      if (Number.isNaN(parsedDate.getTime())) return acc;
+
+      const d = parsedDate.toLocaleDateString("it-IT", {
         day: "2-digit",
         month: "2-digit",
       });
       acc[d] = (acc[d] || 0) + 1;
       return acc;
     }, {});
+
     return Object.entries(perData)
       .map(([date, count]) => ({ date, count }))
       .sort((a, b) => {
-        const [dA, mA] = a.date.split("/");
-        const [dB, mB] = b.date.split("/");
+        const [dA, mA] = a.date.split("/").map(Number);
+        const [dB, mB] = b.date.split("/").map(Number);
         const currentYear = new Date().getFullYear();
         return (
           new Date(currentYear, mA - 1, dA) - new Date(currentYear, mB - 1, dB)
         );
       });
-  }, [passaggi]);
+  }, [safePassaggi]);
+
 
   // --- 2. DISTRIBUZIONE STATI (Pie Chart) ---
   const dataStati = useMemo(() => {
@@ -160,6 +172,8 @@ export default function StatsView({
       .sort((a, b) => b.freq - a.freq)
       .slice(0, 15);
   }, [alimentiData]);
+
+  
 
   // --- 6. LOGICA ASSENZE CRITICHE ---
   const totaleAttivita = dataAffluenza.length;
@@ -670,14 +684,24 @@ export default function StatsView({
             <ResponsiveContainer width="100%" height="150%">
               <BarChart
                 data={(() => {
+                  // Calcola i giorni univoci usando safePassaggi ed escludendo le date non valide
                   const giorniDiAttivita = [
                     ...new Set(
-                      passaggi.map((p) => {
-                        const d = new Date(p.scanned_at);
-                        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                      }),
+                      safePassaggi
+                        .map((p) => {
+                          // Compatibilità con il vecchio campo scanned_at e il nuovo checked_in_at
+                          const rawDate = p?.scanned_at ?? p?.checked_in_at;
+                          if (!rawDate) return null;
+
+                          const d = new Date(rawDate);
+                          if (Number.isNaN(d.getTime())) return null;
+
+                          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                        })
+                        .filter(Boolean),
                     ),
                   ].sort();
+
 
                   const isStaffOrAdmin = ["STAFF", "ADMIN"].includes(
                     currentUser?.tipologia_socio?.toUpperCase(),

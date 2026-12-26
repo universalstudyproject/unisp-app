@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from "react";
-import Papa from "papaparse";
 
 export default function AdminView({
   membres,
@@ -14,7 +13,6 @@ export default function AdminView({
   updateMembreField,
   createLog,
 }) {
-  const [isImporting, setIsImporting] = useState(false);
   const [notification, setNotification] = useState(null);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
@@ -23,61 +21,6 @@ export default function AdminView({
     setNotification({ title, message, type });
     // Sparisce automaticamente dopo 4 secondi
     setTimeout(() => setNotification(null), 4000);
-  };
-
-  // --- LOGICA DI IMPORTAZIONE ---
-  const handleFileUpload = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    setIsImporting(true);
-
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: async (results) => {
-        try {
-          const response = await fetch("/api/import-members", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rows: results.data }),
-          });
-
-          const data = await response.json();
-
-          if (data.success) {
-            await createLog(
-              "IMPORT_CSV",
-              `Importazione completata: ${data.imported} nuovi membri. Nome file: ${file.name}`,
-            );
-
-            showNotify(
-              "Importazione Riuscita",
-              `Inseriti ${data.imported} membri.`,
-              "success",
-            );
-
-            // Aggiornamento fluido senza reload selvaggio
-            setTimeout(() => {
-              // Qui potresti chiamare una funzione fetchMembres() se passata come prop
-              // window.location.reload(); // Solo se strettamente necessario
-            }, 3000);
-          } else {
-            showNotify("Errore Importazione", data.message, "error");
-          }
-        } catch (error) {
-          console.error("Errore API Import:", error);
-          showNotify(
-            "Errore connessione",
-            "Impossibile contattare il server.",
-            "error",
-          );
-        } finally {
-          setIsImporting(false);
-          e.target.value = "";
-        }
-      },
-    });
   };
 
   return (
@@ -324,41 +267,6 @@ export default function AdminView({
             );
           })
         )}
-      </div>
-      <div className="fixed bottom-28 right-11 z-[100] flex flex-col items-center">
-        <label
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all active:scale-90 cursor-pointer shadow-2xl border border-white/10 ${
-            isImporting
-              ? "bg-slate-700"
-              : "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-900/40"
-          }`}
-        >
-          {isImporting ? (
-            <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-          ) : (
-            <svg
-              className="w-6 h-6 text-white"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2.5"
-                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
-              />
-            </svg>
-          )}
-          <input
-            type="file"
-            accept=".csv"
-            onChange={handleFileUpload}
-            className="hidden"
-            disabled={isImporting}
-          />
-        </label>
-        
       </div>
     </div>
   );
