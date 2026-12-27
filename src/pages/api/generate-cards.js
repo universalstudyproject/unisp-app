@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { jsPDF } from "jspdf";
 import QRCode from "qrcode";
-import { createCanvas, loadImage } from "canvas";
+import { loadImage } from "canvas";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,

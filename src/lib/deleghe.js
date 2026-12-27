@@ -9,7 +9,8 @@ export async function applicaDelegaAlCheckIn({
   operatorId,
   operatorName,
 }) {
-  const { data: delega } = await supabase
+  // Costruisce il filtro data solo se dataAttivita è valorizzata per evitare errori PostgREST
+  let query = supabase
     .from("deleghe")
     .select(
       `
@@ -20,18 +21,27 @@ export async function applicaDelegaAlCheckIn({
     `,
     )
     .eq("delegato_id", delegatoMembreId)
-    .eq("stato", "ATTIVA")
-    .or(`data_delega.is.null,data_delega.eq.${dataAttivita}`)
+    .eq("stato", "ATTIVA");
+
+  if (dataAttivita) {
+    query = query.or(`data_delega.is.null,data_delega.eq.${dataAttivita}`);
+  }
+
+  if (!partecipazioneId || !delegatoMembreId) return null;
+
+  // Controlla eventuali errori di lettura o RLS sulla tabella deleghe
+  const { data: delega, error: delegaError } = await query
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
 
+  if (delegaError) throw delegaError;
   if (!delega) return null;
 
   const nowIso = new Date().toISOString();
 
-  // Collega la delega alla partecipazione
-  await supabase
+  // Collega la delega alla partecipazione e verifica l'esito dell'aggiornamento
+  const { error: updateError } = await supabase
     .from("partecipazioni")
     .update({
       delega_da_membre_id: delega.delegante_id,
@@ -40,6 +50,8 @@ export async function applicaDelegaAlCheckIn({
       checked_in_by: operatorId || null,
     })
     .eq("id", partecipazioneId);
+
+  if (updateError) throw updateError;
 
   // Marca la delega come USATA
   await supabase
@@ -66,7 +78,8 @@ export async function applicaDelegaAlCheckIn({
       target_id: delega.delegante_id,
       attivita_id: attivitaId,
       operator_name: operatorName || null,
-      target_name: `${delega.delegante?.nome || ""} ${delega.delegante?.cognome || ""}`.trim(),
+      target_name:
+        `${delega.delegante?.nome || ""} ${delega.delegante?.cognome || ""}`.trim(),
       action: "DELEGA_USATA",
       details: `Ritiro delegato a membre_id=${delegatoMembreId} (delega_id=${delega.id})`,
     },
@@ -75,7 +88,7 @@ export async function applicaDelegaAlCheckIn({
   return delega;
 }
 
-// Carica l'elenco delle deleghe con i dati di delegante e delegato
+// Carica l'elenco delle deleghe già accettate (esclude IN_ATTESA fino ad accettazione del delegato)
 export async function fetchDelegheList() {
   const { data, error } = await supabase
     .from("deleghe")
@@ -97,6 +110,7 @@ export async function fetchDelegheList() {
       )
     `,
     )
+    .neq("stato", "IN_ATTESA")
     .order("created_at", { ascending: false });
 
   if (error) throw error;
@@ -113,6 +127,58 @@ export async function revocaDelega(delegaId) {
     })
     .eq("id", delegaId)
     .eq("stato", "ATTIVA");
+
+  if (error) throw error;
+}
+
+// Accetta una delega IN_ATTESA lato delegato (membro B) con controllo anti-catena
+export async function accettaDelega(delegaId, delegatoId) {
+  // Impedisce di accettare se il membro ha già delegato il proprio ritiro
+  const { data: propriaDelega, error: propErr } = await supabase
+    .from("deleghe")
+    .select("id")
+    .eq("delegante_id", delegatoId)
+    .in("stato", ["IN_ATTESA", "ATTIVA"])
+    .maybeSingle();
+
+  if (propErr) throw propErr;
+  if (propriaDelega) {
+    throw new Error(
+      "Non puoi accettare una delega perché hai già una delega in corso o attiva come delegante.",
+    );
+  }
+
+  const { error } = await supabase
+    .from("deleghe")
+    .update({
+      stato: "ATTIVA",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", delegaId)
+    .eq("delegato_id", delegatoId)
+    .eq("stato", "IN_ATTESA");
+
+  if (error) {
+    if (error.message?.includes("DELEGA_CHAIN_FORBIDDEN")) {
+      throw new Error(
+        "Operazione non consentita: catena di deleghe non valida.",
+      );
+    }
+    throw error;
+  }
+}
+
+// Rifiuta una delega IN_ATTESA lato delegato (membro B)
+export async function rifiutaDelega(delegaId, delegatoId) {
+  const { error } = await supabase
+    .from("deleghe")
+    .update({
+      stato: "RIFIUTATA",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", delegaId)
+    .eq("delegato_id", delegatoId)
+    .eq("stato", "IN_ATTESA");
 
   if (error) throw error;
 }

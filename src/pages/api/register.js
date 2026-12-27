@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
 // Client Supabase con permessi amministrativi (solo lato server)
@@ -12,29 +11,6 @@ const supabaseAdmin = createClient(
     },
   },
 );
-
-// Genera un codice QR deterministico di 6 caratteri dal Codice Fiscale
-function generateDeterministicQR(cf) {
-  const fullHash = crypto.createHash("sha256").update(cf).digest("hex");
-
-  let startIndex = 0;
-  while (fullHash[startIndex] === "0" && startIndex < fullHash.length - 10) {
-    startIndex++;
-  }
-
-  const subHash = fullHash.substring(startIndex, startIndex + 10);
-  const decimalValue = parseInt(subHash, 16);
-
-  let code = decimalValue.toString(36).toUpperCase();
-
-  if (code.startsWith("0")) {
-    const alphabet = "ABCDEFGHIJKLMNPQRSTUVWXYZ";
-    const replacement = alphabet[cf.length % alphabet.length];
-    code = replacement + code.substring(1);
-  }
-
-  return code.padEnd(6, "X").substring(0, 6);
-}
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -80,6 +56,14 @@ export default async function handler(req, res) {
         .status(400)
         .json({ error: "Il documento d'identità è obbligatorio" });
     }
+
+        // Controlla il telefono prima di creare l'utente Auth per rispettare il vincolo NOT NULL
+    if (!cleanTelefono) {
+      return res
+        .status(400)
+        .json({ error: "Il numero di telefono è obbligatorio" });
+    }
+
 
     if (password.length < 6) {
       return res
@@ -159,7 +143,6 @@ export default async function handler(req, res) {
     }
 
     const authUserId = authData.user.id;
-    const qrCode = generateDeterministicQR(cleanCF);
 
     // 4. Inserimento profilo in public.membres (collegato tramite auth_user_id)
     const { data: newMember, error: insertError } = await supabaseAdmin
@@ -170,7 +153,7 @@ export default async function handler(req, res) {
           email: cleanEmail,
           nome: cleanNome,
           cognome: cleanCognome,
-          telefono: cleanTelefono || null,
+          telefono: cleanTelefono,
           codice_fiscale: cleanCF,
           tipologia_socio: safeRole,
           is_studente: isStudenteFlag,
@@ -183,7 +166,6 @@ export default async function handler(req, res) {
           consenso_privacy: true,
           documento_id_url: documento_id_url.trim(),
           stato: "INATTIVO",
-          codice_qr: qrCode,
         },
       ])
       .select("id, email, nome, cognome, stato, tipologia_socio, codice_qr")

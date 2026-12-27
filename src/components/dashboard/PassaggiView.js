@@ -1,14 +1,18 @@
 import React from "react";
 
 export default function PassaggiView({ passaggi }) {
+  // Evita crash se passaggi non è ancora inizializzato
+  const list = Array.isArray(passaggi) ? passaggi : [];
+
   return (
     <div className="space-y-3 pb-24">
-      {passaggi.length === 0 ? (
+      {list.length === 0 ? (
+
         <p className="text-center text-slate-600 py-10 italic uppercase text-[10px] tracking-widest font-black">
           Nessuna prenotazione oggi
         </p>
       ) : (
-        passaggi.map((p) => {
+        list.map((p) => {
           // --- LA MAGIE EST ICI ---
           // On vérifie le type de l'activité.
           // (Si p.attivita n'existe pas, on considère que c'est une distribution par défaut)

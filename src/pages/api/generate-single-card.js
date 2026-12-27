@@ -35,18 +35,6 @@ export default async function handler(req, res) {
 
     if (fetchError || !m) throw new Error("Membro non trovato");
 
-    // 2. Carica lo sfondo (Template PNG dallo Storage) e converti in Base64
-    const backgroundUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/tessere/template-card.png`;
-
-    let bgImageBase64;
-    try {
-      const bgResponse = await fetch(backgroundUrl);
-      const bgBlob = await bgResponse.arrayBuffer();
-      bgImageBase64 = Buffer.from(bgBlob).toString("base64");
-    } catch (e) {
-      throw new Error("Errore caricamento sfondo: " + e.message);
-    }
-
     // 3. Generazione PDF con jsPDF
     // ... (Dopo il recupero del membro 'm')
 

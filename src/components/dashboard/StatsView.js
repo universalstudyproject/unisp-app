@@ -64,7 +64,6 @@ export default function StatsView({
       });
   }, [safePassaggi]);
 
-
   // --- 2. DISTRIBUZIONE STATI (Pie Chart) ---
   const dataStati = useMemo(() => {
     const counts = membres.reduce((acc, m) => {
@@ -173,26 +172,28 @@ export default function StatsView({
       .slice(0, 15);
   }, [alimentiData]);
 
-  
-
   // --- 6. LOGICA ASSENZE CRITICHE ---
   const totaleAttivita = dataAffluenza.length;
 
   // --- CALCUL DYNAMIQUE DES ABSENCES POUR LES ALERTES ---
   const inRischio = useMemo(() => {
-    if (!membres || !passaggi) return [];
+    if (!membres || !safePassaggi.length) return [];
 
-    // 1. Détecter les jours d'activité (comme pour le graphique)
+    // Rileva i giorni di attività usando checked_in_at (con fallback su scanned_at)
     const giorniDiAttivita = [
       ...new Set(
-        passaggi.map((p) => {
-          const d = new Date(p.scanned_at);
-          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-        }),
+        safePassaggi
+          .map((p) => {
+            const rawDate = p?.checked_in_at ?? p?.scanned_at;
+            if (!rawDate) return null;
+            const d = new Date(rawDate);
+            if (Number.isNaN(d.getTime())) return null;
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          })
+          .filter(Boolean),
       ),
     ];
 
-    // 2. Calculer les absences de chaque Volontaire et Passivo
     const stats = membres
       .filter((m) =>
         ["VOLONTARIO", "PASSIVO"].includes(m.tipologia_socio?.toUpperCase()),
@@ -203,14 +204,24 @@ export default function StatsView({
           : 0;
         const fullName = `${m.nome} ${m.cognome}`.toLowerCase();
 
-        // Ses présences
+        // Abbina la partecipazione tramite membre_id (con fallback sul nome completo)
         const presenze = new Set(
-          passaggi
-            .filter((p) => p.nome_cognome?.toLowerCase() === fullName)
+          safePassaggi
+            .filter((p) => {
+              if (p.membre_id) return p.membre_id === m.id;
+              const pName =
+                p.nome_cognome ||
+                (p.membres ? `${p.membres.nome} ${p.membres.cognome}` : "");
+              return pName.toLowerCase() === fullName;
+            })
             .map((p) => {
-              const d = new Date(p.scanned_at);
+              const rawDate = p?.checked_in_at ?? p?.scanned_at;
+              if (!rawDate) return null;
+              const d = new Date(rawDate);
+              if (Number.isNaN(d.getTime())) return null;
               return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-            }),
+            })
+            .filter(Boolean),
         ).size;
 
         // Les activités valides depuis son inscription
@@ -257,10 +268,14 @@ export default function StatsView({
           {
             label: "Studenti",
             val: membres.filter(
-              (m) => m.is_studente === "SI" && m.stato === "ATTIVO",
+              (m) =>
+                (m.is_studente === true ||
+                  m.is_studente?.toString().toUpperCase() === "SI") &&
+                m.stato?.toUpperCase() === "ATTIVO",
             ).length,
             color: "from-purple-400 to-pink-400",
           },
+
           {
             label: "Attività",
             val: totaleAttivita,
@@ -282,71 +297,20 @@ export default function StatsView({
           </div>
         ))}
       </div>
-      {/* --- PARTIE 2 : ALERTES CRITIQUES --- */}
-      <div className="space-y-4">
-        <div className="flex justify-between items-center px-2">
-          <h2 className="text-white font-black text-xs uppercase tracking-widest opacity-50 italic">
-            Controllo Frequenza Critica
-          </h2>
-        </div>
-        <div className="glass p-6 rounded-[2.5rem] border border-white/10 bg-red-500/5 space-y-4 shadow-xl">
-          {inRischio.filter((m) => {
-            // Si Staff/Admin : on montre tous les membres en risque
-            if (
-              ["STAFF", "ADMIN"].includes(
-                currentUser?.tipologia_socio?.toUpperCase(),
-              )
-            )
-              return true;
-            // Sinon : on ne montre l'alerte que si c'est l'utilisateur lui-même
-            return m.id === currentUser?.id;
-          }).length === 0 ? (
-            <p className="text-center text-slate-500 text-[10px] font-black uppercase py-6 tracking-widest">
-              Nessuna criticità rilevata
-            </p>
-          ) : (
-            inRischio
-              .filter((m) => {
-                if (
-                  ["STAFF", "ADMIN"].includes(
-                    currentUser?.tipologia_socio?.toUpperCase(),
-                  )
-                )
-                  return true;
-                return m.id === currentUser?.id;
-              })
-              .map((m, i) => (
-                <div key={i} className="space-y-2">
-                  <div className="flex justify-between items-end text-[10px] font-black uppercase">
-                    <span className="text-white">{m.nome}</span>
-                    <span
-                      className={
-                        m.assenze >= 7
-                          ? "text-red-500 animate-pulse"
-                          : "text-yellow-500"
-                      }
-                    >
-                      {m.assenze} ASSENZE
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-1000 ${m.assenze >= 7 ? "bg-red-600 shadow-[0_0_10px_rgba(239,68,68,0.5)]" : "bg-yellow-500"}`}
-                      style={{ width: `${m.perc}%` }}
-                    />
-                  </div>
-                </div>
-              ))
-          )}
-        </div>
-      </div>
+      
       {/* 1. AREA CHART - TREND PRESENZE */}
-      <section className="glass p-6 rounded-[2.5rem] border border-white/10 h-30 bg-slate-900/40 shadow-2xl">
+      {/* Imposta un'altezza esplicita e min-w-0 per evitare width(-1)/height(-1) in Recharts */}
+      <section className="glass p-6 rounded-[2.5rem] border border-white/10 bg-slate-900/40 shadow-2xl min-w-0">
         <h2 className="text-white font-black text-xs uppercase tracking-widest mb-6 opacity-50 px-2 italic">
           Analisi Flusso Partecipanti
         </h2>
-        <div className="h-22">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-44 w-full min-w-0">
+          <ResponsiveContainer
+            width="100%"
+            height="100%"
+            minWidth={0}
+            minHeight={160}
+          >
             <AreaChart data={dataAffluenza}>
               <defs>
                 <linearGradient id="colorArea" x1="0" y1="0" x2="0" y2="1">
@@ -450,29 +414,36 @@ export default function StatsView({
           </div>
         </div>
 
-        <div className="glass p-6 rounded-[2.5rem] border border-white/10 bg-white/5 h-40 flex flex-col text-center">
+        <div className="glass p-6 rounded-[2.5rem] border border-white/10 bg-white/5 h-48 flex flex-col text-center min-w-0">
           <h3 className="text-white text-[10px] font-black uppercase tracking-widest text-center mb-4 opacity-50 text-blue-400">
             Distribuzione Ruoli
           </h3>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={dataTipi} layout="vertical">
-              <XAxis type="number" hide />
-              <YAxis
-                dataKey="name"
-                type="category"
-                stroke="#94a3b8"
-                fontSize={7}
-                width={80}
-              />
-              <Tooltip cursor={{ fill: "transparent" }} />
-              <Bar
-                dataKey="value"
-                fill="#3b82f6"
-                radius={[0, 5, 5, 0]}
-                barSize={10}
-              />
-            </BarChart>
-          </ResponsiveContainer>
+          <div className="flex-1 w-full min-h-0 min-w-0">
+            <ResponsiveContainer
+              width="100%"
+              height="100%"
+              minWidth={0}
+              minHeight={120}
+            >
+              <BarChart data={dataTipi} layout="vertical">
+                <XAxis type="number" hide />
+                <YAxis
+                  dataKey="name"
+                  type="category"
+                  stroke="#94a3b8"
+                  fontSize={7}
+                  width={80}
+                />
+                <Tooltip cursor={{ fill: "transparent" }} />
+                <Bar
+                  dataKey="value"
+                  fill="#3b82f6"
+                  radius={[0, 5, 5, 0]}
+                  barSize={10}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       </div>
 
@@ -480,8 +451,14 @@ export default function StatsView({
         <h3 className="text-white text-[10px] font-black uppercase tracking-[0.2em] mb-8 text-center opacity-50 italic">
           Composizione Generazionale
         </h3>
-        <div className="h-72 relative">
-          <ResponsiveContainer width="100%" height="100%">
+        {/* Garantisce dimensioni minime valide al PieChart */}
+        <div className="h-72 w-full min-w-0 relative">
+          <ResponsiveContainer
+            width="100%"
+            height="100%"
+            minWidth={0}
+            minHeight={240}
+          >
             <PieChart>
               <Pie
                 data={dataEta.chart}
@@ -545,8 +522,14 @@ export default function StatsView({
             Studente?
           </h3>
 
-          <div className="flex-1 relative w-full h-full">
-            <ResponsiveContainer width="100%" height="100%">
+          {/* Evita che il RadialBarChart misuri -1 durante il montaggio */}
+          <div className="flex-1 relative w-full min-h-0 min-w-0">
+            <ResponsiveContainer
+              width="100%"
+              height="100%"
+              minWidth={0}
+              minHeight={180}
+            >
               <RadialBarChart
                 cx="50%"
                 cy="50%"
@@ -642,246 +625,38 @@ export default function StatsView({
           <h3 className="text-white text-[10px] font-black uppercase tracking-widest text-center mb-4 opacity-50 text-cyan-400">
             Varietà Alimenti (Frequenza)
           </h3>
-          <ResponsiveContainer width="100%" height="100%">
-            <RadarChart
-              cx="50%"
-              cy="50%"
-              outerRadius="80%"
-              data={dataAlimentiRadar}
+          {/* Evita che il RadarChart misuri -1 durante il montaggio */}
+          <div className="flex-1 w-full min-h-0 min-w-0">
+            <ResponsiveContainer
+              width="100%"
+              height="100%"
+              minWidth={0}
+              minHeight={180}
             >
-              <PolarGrid stroke="#ffffff10" />
-              <PolarAngleAxis
-                dataKey="name"
-                tick={{ fill: "#94a3b8", fontSize: 8 }}
-              />
-              <Radar
-                name="Ricorrenza"
-                dataKey="freq"
-                stroke="#f6b65c"
-                fill="#f6c05c"
-                fillOpacity={0.6}
-              />
-              <Tooltip />
-            </RadarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* 4. SEZIONE FREQUENZA E CRITICITÀ */}
-      <section className="space-y-6">
-        {/* --- PARTIE 1 : PRÉSENCES ET ABSENCES (GRAPHIQUE AVEC NOMS) --- */}
-        <div className="space-y-4">
-          <div className="flex justify-between items-center px-2">
-            <h2 className="text-white font-black text-xs uppercase tracking-widest opacity-50 italic">
-              {["STAFF", "ADMIN"].includes(
-                currentUser?.tipologia_socio?.toUpperCase(),
-              )
-                ? "Frequenza: Volontari e Passivi"
-                : "La Mia Frequenza"}
-            </h2>
-          </div>
-          <div className="glass p-6 rounded-[2.5rem] border border-white/10 bg-slate-900/40 space-y-4 shadow-xl h-35">
-            <ResponsiveContainer width="100%" height="150%">
-              <BarChart
-                data={(() => {
-                  // Calcola i giorni univoci usando safePassaggi ed escludendo le date non valide
-                  const giorniDiAttivita = [
-                    ...new Set(
-                      safePassaggi
-                        .map((p) => {
-                          // Compatibilità con il vecchio campo scanned_at e il nuovo checked_in_at
-                          const rawDate = p?.scanned_at ?? p?.checked_in_at;
-                          if (!rawDate) return null;
-
-                          const d = new Date(rawDate);
-                          if (Number.isNaN(d.getTime())) return null;
-
-                          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                        })
-                        .filter(Boolean),
-                    ),
-                  ].sort();
-
-
-                  const isStaffOrAdmin = ["STAFF", "ADMIN"].includes(
-                    currentUser?.tipologia_socio?.toUpperCase(),
-                  );
-
-                  let membriDaMostrare = [];
-                  if (isStaffOrAdmin) {
-                    membriDaMostrare = membres.filter((m) =>
-                      ["VOLONTARIO", "PASSIVO"].includes(
-                        m.tipologia_socio?.toUpperCase(),
-                      ),
-                    );
-                  } else {
-                    const mioProfilo =
-                      membres.find((m) => m.id === currentUser?.id) ||
-                      currentUser;
-                    if (mioProfilo) membriDaMostrare = [mioProfilo];
-                  }
-
-                  return giorniDiAttivita.map((dateStr) => {
-                    const [anno, mese, giorno] = dateStr.split("-");
-                    const dataAttivitaMs = new Date(
-                      anno,
-                      mese - 1,
-                      giorno,
-                    ).setHours(0, 0, 0, 0);
-
-                    const dayData = { date: `${giorno}/${mese}` };
-
-                    membriDaMostrare.forEach((m) => {
-                      const dateIscrizione = m.created_at
-                        ? new Date(m.created_at).setHours(0, 0, 0, 0)
-                        : 0;
-
-                      if (dataAttivitaMs >= dateIscrizione) {
-                        const fullName = `${m.nome} ${m.cognome}`.toLowerCase();
-
-                        const scan = passaggi.find((p) => {
-                          if (p.nome_cognome?.toLowerCase() !== fullName)
-                            return false;
-                          const d = new Date(p.scanned_at);
-                          const pDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                          return pDate === dateStr;
-                        });
-
-                        if (scan) {
-                          const scanTime = new Date(scan.scanned_at);
-                          const timeAsNumber =
-                            scanTime.getHours() + scanTime.getMinutes() / 60;
-
-                          // PRESENCE
-                          dayData[`${m.id}_time`] = timeAsNumber;
-                          dayData[`${m.id}_assente`] = 0; // IMPORTANT: on met 0 d'absence
-                          dayData[`${m.id}_timeStr`] =
-                            `${String(scanTime.getHours()).padStart(2, "0")}:${String(scanTime.getMinutes()).padStart(2, "0")}`;
-                          dayData[`${m.id}_nome`] = m.nome;
-                        } else {
-                          // ABSENCE (On crée une mini-barre de hauteur "0.8")
-                          dayData[`${m.id}_time`] = 0;
-                          dayData[`${m.id}_assente`] = 0.8;
-                          dayData[`${m.id}_nome`] = m.nome;
-                        }
-                      }
-                    });
-                    return dayData;
-                  });
-                })()}
-                margin={{ top: 10, right: 5, left: -10, bottom: 25 }}
+              <RadarChart
+                cx="50%"
+                cy="50%"
+                outerRadius="80%"
+                data={dataAlimentiRadar}
               >
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke="#ffffff05"
-                  vertical={false}
+                <PolarGrid stroke="#ffffff10" />
+                <PolarAngleAxis
+                  dataKey="name"
+                  tick={{ fill: "#94a3b8", fontSize: 8 }}
                 />
-
-                <XAxis
-                  dataKey="date"
-                  stroke="#64748b"
-                  fontSize={10}
-                  tickLine={false}
-                  axisLine={false}
-                  dy={10}
+                <Radar
+                  name="Ricorrenza"
+                  dataKey="freq"
+                  stroke="#f6b65c"
+                  fill="#f6c05c"
+                  fillOpacity={0.6}
                 />
-
-                <YAxis
-                  width={60}
-                  domain={[0, 24]}
-                  ticks={[0, 6, 12, 18, 24]}
-                  stroke="#64748b"
-                  fontSize={10}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(val) => {
-                    if (val === 0) return "Assente";
-                    return `${val}h`;
-                  }}
-                />
-
-                {/* --- LA MAGIE EST ICI : shared={false} --- */}
-                <Tooltip
-                  shared={false}
-                  cursor={{ fill: "#ffffff05" }}
-                  content={({ active, payload, label }) => {
-                    // On ne lit QUE la barre sur laquelle se trouve la souris (payload[0])
-                    if (active && payload && payload.length) {
-                      const dataPoint = payload[0];
-                      const dataKey = dataPoint.dataKey;
-                      const memberId = dataKey.split("_")[0];
-                      const isAssente = dataKey.includes("_assente");
-
-                      const rowData = dataPoint.payload;
-                      const nome = rowData[`${memberId}_nome`];
-                      const timeStr = rowData[`${memberId}_timeStr`];
-
-                      if (!nome) return null;
-
-                      return (
-                        <div className="bg-slate-900 border border-white/10 p-3 rounded-xl shadow-2xl min-w-[120px]">
-                          <p className="text-white font-black text-xs uppercase mb-2 border-b border-white/10 pb-1">
-                            {label}
-                          </p>
-                          <div
-                            className={`text-[10px] font-bold uppercase tracking-widest flex flex-col gap-1 ${isAssente ? "text-amber-500" : "text-emerald-500"}`}
-                          >
-                            <span>{nome}</span>
-                            <span>
-                              {isAssente ? "ASSENTE" : `Ore: ${timeStr}`}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return null;
-                  }}
-                />
-
-                {/* DESSIN DES BARRES ET MINI-BARRES D'ABSENCE */}
-                {(() => {
-                  const isStaffOrAdmin = ["STAFF", "ADMIN"].includes(
-                    currentUser?.tipologia_socio?.toUpperCase(),
-                  );
-                  let membriDaMostrare = [];
-                  if (isStaffOrAdmin) {
-                    membriDaMostrare = membres.filter((m) =>
-                      ["VOLONTARIO", "PASSIVO"].includes(
-                        m.tipologia_socio?.toUpperCase(),
-                      ),
-                    );
-                  } else {
-                    const mioProfilo =
-                      membres.find((m) => m.id === currentUser?.id) ||
-                      currentUser;
-                    if (mioProfilo) membriDaMostrare = [mioProfilo];
-                  }
-
-                  return membriDaMostrare.map((m) => (
-                    <React.Fragment key={m.id}>
-                      {/* stackId = Chaque membre a son propre "couloir" pour ne pas chevaucher les autres */}
-                      <Bar
-                        stackId={`stack_${m.id}`}
-                        dataKey={`${m.id}_time`}
-                        fill="#10b981"
-                        barSize={8}
-                        radius={[4, 4, 0, 0]}
-                      />
-                      <Bar
-                        stackId={`stack_${m.id}`}
-                        dataKey={`${m.id}_assente`}
-                        fill="#f59e0b"
-                        barSize={8}
-                        radius={[4, 4, 0, 0]}
-                      />
-                    </React.Fragment>
-                  ));
-                })()}
-              </BarChart>
+                <Tooltip />
+              </RadarChart>
             </ResponsiveContainer>
           </div>
         </div>
-      </section>
+      </div>
     </div>
   );
 }

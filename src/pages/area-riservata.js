@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/router";
 import Layout from "@/components/Layout";
 import SubNavBar from "@/components/SubNavBar";
-
+import { accettaDelega, rifiutaDelega } from "@/lib/deleghe";
 import { supabase } from "@/lib/supabase";
 
 export default function AreaRiservata() {
@@ -12,12 +12,14 @@ export default function AreaRiservata() {
   const [partecipazioni, setPartecipazioni] = useState([]);
   const [activeTab, setActiveTab] = useState("area"); // "area" | "profilo"
   const [error, setError] = useState("");
+  const [attivitaCorrente, setAttivitaCorrente] = useState(null);
 
   // --- STATI PER LE DELEGHE (UNISP) ---
   const [delegazioneCorrente, setDelegazioneCorrente] = useState(null);
+  const [delegheRicevute, setDelegheRicevute] = useState([]);
+  const [hasDelegaComeDelegato, setHasDelegaComeDelegato] = useState(false);
   const [sociAttivi, setSociAttivi] = useState([]);
   const [selectedDelegato, setSelectedDelegato] = useState("");
-  const [dataDelega, setDataDelega] = useState("");
   const [delegaError, setDelegaError] = useState("");
   const [delegaSuccess, setDelegaSuccess] = useState("");
   const [delegaLoading, setDelegaLoading] = useState(false);
@@ -29,23 +31,66 @@ export default function AreaRiservata() {
     }
   }, [router.isReady, router.query?.tab]);
 
-  // Funzione per caricare la delega attiva e i soci attivi disponibili
+  // Funzione per caricare attività in corso, delega attiva e soci attivi
   const loadDelegheData = async (memberId) => {
     if (!memberId) return;
 
     try {
-      // Carica eventuale delega attiva creata da questo socio (delegante)
+      // Recupera l'attività APERTA per associare automaticamente data_delega
+      const { data: attData, error: attErr } = await supabase
+        .from("attivita")
+        .select("id, tipo, data_attivita, luogo, stato")
+        .eq("stato", "APERTA")
+        .order("data_attivita", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!attErr) {
+        setAttivitaCorrente(attData || null);
+      }
+
+      // Carica eventuale delega in corso creata da questo socio (IN_ATTESA o ATTIVA)
+      // Allinea il riferimento esplicito alla foreign key della tabella deleghe
       const { data: delData, error: delErr } = await supabase
         .from("deleghe")
         .select(
-          "id, delegato_id, stato, data_delega, delegato:membres!delegato_id(id, nome, cognome, email)",
+          "id, delegato_id, stato, data_delega, delegato:membres!deleghe_delegato_id_fkey(id, nome, cognome, email)",
         )
+
         .eq("delegante_id", memberId)
-        .eq("stato", "ATTIVA")
+        .in("stato", ["IN_ATTESA", "ATTIVA"])
+        .order("created_at", { ascending: false })
+        .limit(1)
         .maybeSingle();
 
       if (!delErr) {
         setDelegazioneCorrente(delData || null);
+      }
+
+      // Carica le richieste di delega IN_ATTESA ricevute da questo socio (delegato)
+      const { data: ricData, error: ricErr } = await supabase
+        .from("deleghe")
+        .select(
+          "id, delegante_id, stato, data_delega, created_at, delegante:membres!deleghe_delegante_id_fkey(id, nome, cognome, email)",
+        )
+        .eq("delegato_id", memberId)
+        .eq("stato", "IN_ATTESA")
+        .order("created_at", { ascending: false });
+
+      if (!ricErr) {
+        setDelegheRicevute(ricData || []);
+
+        // Verifica se il socio ha già accettato o ha in attesa una delega come delegato
+        const { data: asDelegatoData, error: asDelErr } = await supabase
+          .from("deleghe")
+          .select("id")
+          .eq("delegato_id", memberId)
+          .in("stato", ["IN_ATTESA", "ATTIVA"])
+          .limit(1);
+
+        if (!asDelErr) {
+          setHasDelegaComeDelegato((asDelegatoData || []).length > 0);
+        }
       }
 
       // Carica i soci ATTIVI escluso sé stesso per la selezione del delegato
@@ -90,6 +135,7 @@ export default function AreaRiservata() {
 
         let memberProfile = cachedProfile;
 
+        // Ricarica sempre il profilo aggiornato da Supabase (per auth_user_id oppure per id dalla cache)
         if (session?.user) {
           const { data, error: profErr } = await supabase
             .from("membres")
@@ -99,16 +145,19 @@ export default function AreaRiservata() {
 
           if (profErr) throw profErr;
           if (data) memberProfile = data;
+        } else if (cachedProfile?.id) {
+          const { data, error: profErr } = await supabase
+            .from("membres")
+            .select("*")
+            .eq("id", cachedProfile.id)
+            .maybeSingle();
+
+          if (profErr) throw profErr;
+          if (data) memberProfile = data;
         }
 
         if (!memberProfile) {
           router.replace("/");
-          return;
-        }
-
-        const ruolo = memberProfile.tipologia_socio?.toUpperCase();
-        if (["ADMIN", "STAFF"].includes(ruolo)) {
-          router.replace("/dashboard");
           return;
         }
 
@@ -180,53 +229,66 @@ export default function AreaRiservata() {
         return;
       }
 
-      // 2. Controllo duplicati (il delegante non può avere più di una delega ATTIVA)
+      // 2. Controllo duplicati (il delegante non può avere più di una delega IN_ATTESA o ATTIVA)
       const { data: existingActive } = await supabase
         .from("deleghe")
         .select("id")
         .eq("delegante_id", profile.id)
-        .eq("stato", "ATTIVA")
+        .in("stato", ["IN_ATTESA", "ATTIVA"])
         .maybeSingle();
 
       if (existingActive) {
         setDelegaError(
-          "Hai già una delega ATTIVA registrata. Revocala prima di crearne una nuova.",
+          "Hai già una delega in corso o attiva. Revocala prima di crearne una nuova.",
         );
         setDelegaLoading(false);
         return;
       }
 
-      // 3. Controllo catena semplice: evita di delegare chi ha già una delega ATTIVA come delegante
+      // 2b. Se l'utente ha già una delega come delegato (IN_ATTESA o ATTIVA), non può delegare
+      if (hasDelegaComeDelegato) {
+        setDelegaError(
+          "Hai già accettato o hai in attesa una delega come delegato: non puoi delegare il tuo ritiro.",
+        );
+        setDelegaLoading(false);
+        return;
+      }
+
+      // 3. Controllo catena: evita di delegare chi ha già una delega come delegante
       const { data: chainCheck } = await supabase
         .from("deleghe")
         .select("id")
         .eq("delegante_id", selectedDelegato)
-        .eq("stato", "ATTIVA")
+        .in("stato", ["IN_ATTESA", "ATTIVA"])
         .maybeSingle();
 
       if (chainCheck) {
         setDelegaError(
-          "Il socio selezionato ha già delegato il proprio ritiro e non può ricevere deleghe.",
+          "Il socio selezionato ha già una delega in corso e non può ricevere deleghe.",
         );
         setDelegaLoading(false);
         return;
       }
 
-      // 4. Inserimento nuova delega con stato ATTIVA
+      // 4. Inserimento nuova delega con stato IN_ATTESA (attende accettazione del delegato)
+      const dataAttivitaInCorso = attivitaCorrente?.data_attivita || null;
+
       const { error: insertErr } = await supabase.from("deleghe").insert([
         {
           delegante_id: profile.id,
           delegato_id: selectedDelegato,
-          data_delega: dataDelega || null,
-          stato: "ATTIVA",
+          data_delega: dataAttivitaInCorso,
+          stato: "IN_ATTESA",
         },
       ]);
 
       if (insertErr) throw insertErr;
 
-      setDelegaSuccess("Delega creata con successo.");
+      setDelegaSuccess(
+        "Richiesta di delega inviata: diventerà attiva dopo l'accettazione del socio delegato.",
+      );
+
       setSelectedDelegato("");
-      setDataDelega("");
       await loadDelegheData(profile.id);
     } catch (err) {
       console.error("Errore creazione delega:", err);
@@ -236,7 +298,7 @@ export default function AreaRiservata() {
     }
   };
 
-  // Gestione revoca delega
+  // Gestione revoca delega (valida sia per IN_ATTESA che per ATTIVA)
   const handleRevocaDelega = async (delegaId) => {
     setDelegaError("");
     setDelegaSuccess("");
@@ -244,8 +306,13 @@ export default function AreaRiservata() {
     try {
       const { error: updateErr } = await supabase
         .from("deleghe")
-        .update({ stato: "REVOCATA" })
-        .eq("id", delegaId);
+        .update({
+          stato: "REVOCATA",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", delegaId)
+        .eq("delegante_id", profile.id)
+        .in("stato", ["IN_ATTESA", "ATTIVA"]);
 
       if (updateErr) throw updateErr;
 
@@ -255,6 +322,40 @@ export default function AreaRiservata() {
     } catch (err) {
       console.error("Errore revoca delega:", err);
       setDelegaError("Errore durante la revoca della delega.");
+    } finally {
+      setDelegaLoading(false);
+    }
+  };
+
+  // Gestione accettazione delega ricevuta (membro B)
+  const handleAccettaDelega = async (delegaId) => {
+    setDelegaError("");
+    setDelegaSuccess("");
+    setDelegaLoading(true);
+    try {
+      await accettaDelega(delegaId, profile.id);
+      setDelegaSuccess("Delega accettata: ora è ATTIVA.");
+      await loadDelegheData(profile.id);
+    } catch (err) {
+      console.error("Errore accettazione delega:", err);
+      setDelegaError("Errore durante l'accettazione della delega.");
+    } finally {
+      setDelegaLoading(false);
+    }
+  };
+
+  // Gestione rifiuto delega ricevuta (membro B)
+  const handleRifiutaDelega = async (delegaId) => {
+    setDelegaError("");
+    setDelegaSuccess("");
+    setDelegaLoading(true);
+    try {
+      await rifiutaDelega(delegaId, profile.id);
+      setDelegaSuccess("Delega rifiutata.");
+      await loadDelegheData(profile.id);
+    } catch (err) {
+      console.error("Errore rifiuto delega:", err);
+      setDelegaError("Errore durante il rifiuto della delega.");
     } finally {
       setDelegaLoading(false);
     }
@@ -299,6 +400,13 @@ export default function AreaRiservata() {
   return (
     <Layout
       onLogoutClick={handleLogout}
+      onAreaClick={() => {
+        setActiveTab("area");
+        if (router.query?.tab) {
+          router.replace("/area-riservata", undefined, { shallow: true });
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }}
       onProfiloClick={() => {
         setActiveTab("profilo");
         if (router.query?.tab !== "profilo") {
@@ -452,7 +560,7 @@ export default function AreaRiservata() {
                   </div>
                   {delegazioneCorrente.data_delega && (
                     <p className="text-slate-400 text-xs">
-                      Data:{" "}
+                      Data attività:{" "}
                       {delegazioneCorrente.data_delega
                         .split("-")
                         .reverse()
@@ -488,16 +596,21 @@ export default function AreaRiservata() {
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">
-                      Data o Attività (Opzionale)
-                    </label>
-                    <input
-                      type="date"
-                      value={dataDelega}
-                      onChange={(e) => setDataDelega(e.target.value)}
-                      className="w-full bg-slate-950 border border-white/10 rounded-2xl px-4 py-3 text-white text-xs font-bold outline-none focus:border-blue-500"
-                    />
+                  <div className="bg-white/5 border border-white/10 rounded-2xl px-4 py-3 text-xs text-slate-300">
+                    {attivitaCorrente ? (
+                      <>
+                        Attività in corso:{" "}
+                        <strong>{attivitaCorrente.tipo}</strong> — Data:{" "}
+                        <strong>
+                          {attivitaCorrente.data_attivita
+                            .split("-")
+                            .reverse()
+                            .join("/")}
+                        </strong>
+                      </>
+                    ) : (
+                      "Nessuna attività APERTA al momento: la delega verrà salvata senza data specifica."
+                    )}
                   </div>
 
                   <button
@@ -508,6 +621,70 @@ export default function AreaRiservata() {
                     {delegaLoading ? "Creazione in corso..." : "Crea Delega"}
                   </button>
                 </form>
+              )}
+            </div>
+            {/* DELEGHE RICEVUTE DA ACCETTARE / RIFIUTARE */}
+            <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-4">
+              <div className="flex justify-between items-center">
+                <h2 className="text-xs font-black uppercase tracking-widest text-amber-400">
+                  Deleghe Ricevute
+                </h2>
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                  {delegheRicevute.length} in attesa
+                </span>
+              </div>
+
+              {delegheRicevute.length === 0 ? (
+                <p className="text-slate-500 text-xs text-center py-4">
+                  Nessuna richiesta di delega in attesa.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {delegheRicevute.map((d) => (
+                    <div
+                      key={d.id}
+                      className="bg-white/5 border border-amber-500/30 rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                            Delegante
+                          </p>
+                          <p className="text-white font-black uppercase text-sm mt-0.5">
+                            {d.delegante?.nome} {d.delegante?.cognome}
+                          </p>
+                        </div>
+                        <span className="px-3 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[10px] font-black uppercase tracking-widest">
+                          {d.stato}
+                        </span>
+                      </div>
+                      {d.data_delega && (
+                        <p className="text-slate-400 text-xs">
+                          Data attività:{" "}
+                          {d.data_delega.split("-").reverse().join("/")}
+                        </p>
+                      )}
+                      <div className="grid grid-cols-2 gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={delegaLoading}
+                          onClick={() => handleAccettaDelega(d.id)}
+                          className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-widest transition-all"
+                        >
+                          Accetta
+                        </button>
+                        <button
+                          type="button"
+                          disabled={delegaLoading}
+                          onClick={() => handleRifiutaDelega(d.id)}
+                          className="py-2.5 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 text-xs font-black uppercase tracking-widest hover:bg-red-600/30 transition-all"
+                        >
+                          Rifiuta
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

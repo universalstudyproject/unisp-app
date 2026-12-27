@@ -74,8 +74,8 @@ export default function Dashboard() {
   // Stati per la gestione deleghe lato STAFF/ADMIN
   const [delegheList, setDelegheList] = useState([]);
   const [delegheLoading, setDelegheLoading] = useState(false);
-  const [delegaStatoFilter, setDelegaStatoFilter] = useState("TUTTI");
-  const [delegaSearch, setDelegaSearch] = useState("");
+  // Imposta ATTIVA come filtro predefinito nel registro deleghe
+  const [delegaStatoFilter, setDelegaStatoFilter] = useState("ATTIVA");
 
   // Carica le deleghe quando si apre la tab o al mount per STAFF/ADMIN
   const loadDeleghe = async () => {
@@ -755,7 +755,7 @@ export default function Dashboard() {
     const { data, error } = await supabase
       .from("partecipazioni")
       .select(
-        `id, checked_in_at, numero_giornaliero, stato, attivita ( tipo ), membres ( nome, cognome, tipologia_socio )`,
+        `id, checked_in_at, numero_giornaliero, stato, attivita ( tipo ), membres!partecipazioni_membre_id_fkey ( nome, cognome, tipologia_socio )`,
       )
       .order("checked_in_at", { ascending: false });
 
@@ -803,10 +803,23 @@ export default function Dashboard() {
           .select("*");
         if (alimentiFreschi) setAlimenti(alimentiFreschi);
 
+        // Legge da partecipazioni e normalizza nome_cognome/scanned_at per StatsView
         const { data: passaggiFreschi } = await supabase
-          .from("passaggi")
-          .select("nome_cognome, scanned_at");
-        if (passaggiFreschi) setStoricoPassaggi(passaggiFreschi);
+          .from("partecipazioni")
+          .select(
+            "membre_id, checked_in_at, membres!partecipazioni_membre_id_fkey(nome, cognome)",
+          );
+        if (passaggiFreschi) {
+          setStoricoPassaggi(
+            passaggiFreschi.map((p) => ({
+              ...p,
+              scanned_at: p.checked_in_at,
+              nome_cognome: p.membres
+                ? `${p.membres.nome || ""} ${p.membres.cognome || ""}`.trim()
+                : "",
+            })),
+          );
+        }
       };
 
       fetchFreshStats();
@@ -998,9 +1011,9 @@ export default function Dashboard() {
         ),
       });
 
-    // 2. Controllo se è già passato IN QUESTA ATTIVITÀ
+    // Controlla se il membro è già registrato in partecipazioni per questa attività
     const { data: check } = await supabase
-      .from("prenotazioni")
+      .from("partecipazioni")
       .select("numero_giornaliero")
       .eq("membre_id", membre.id)
       .eq("attivita_id", attivitaAperta.id)
@@ -1041,16 +1054,23 @@ export default function Dashboard() {
       payload.numero_giornaliero = null;
     }
 
+    // Inserisce la presenza nella tabella partecipazioni (sostituisce prenotazioni)
     const { data: newPrenotazione, error: insErr } = await supabase
-      .from("prenotazioni")
-      .insert([payload])
+      .from("partecipazioni")
+      .insert([
+        {
+          ...payload,
+          stato: payload?.stato || "PRESENTE",
+          checked_in_at: payload?.checked_in_at || new Date().toISOString(),
+        },
+      ])
       .select("id, numero_giornaliero")
       .single();
 
     if (!insErr && newPrenotazione) {
       const numero = newPrenotazione.numero_giornaliero;
 
-      // 3b. Controlla se il socio scansionato ha una delega ATTIVA da ritirare
+      // Controlla se il socio scansionato ha una delega ATTIVA da ritirare
       let delegaUsata = null;
       if (attivitaAperta.tipo === "DISTRIBUZIONE") {
         let delegaQuery = supabase
@@ -1079,6 +1099,13 @@ export default function Dashboard() {
 
         if (delegaAttiva) {
           const nowIso = new Date().toISOString();
+
+          // Collega il delegante alla partecipazione registrata
+          await supabase
+            .from("partecipazioni")
+            .update({ delega_da_membre_id: delegaAttiva.delegante_id })
+            .eq("id", newPrenotazione.id);
+
           await supabase
             .from("deleghe")
             .update({ stato: "USATA", usata_at: nowIso, updated_at: nowIso })
@@ -1354,26 +1381,61 @@ export default function Dashboard() {
       router.replace("/");
       return;
     }
-    const parsed = JSON.parse(storedUser);
-    setUser(parsed);
-    const ruolo = parsed?.tipologia_socio?.toUpperCase();
 
-    if (["STAFF", "ADMIN", "VOLONTARIO"].includes(ruolo)) {
-      fetchPrenotazioniOggi();
-    }
+    const initDashboard = async () => {
+      const parsed = JSON.parse(storedUser);
+      setUser(parsed);
 
-    if (["STAFF", "ADMIN"].includes(ruolo)) {
-      fetchMembres();
-      loadDeleghe();
-      supabase
-        .from("alimenti")
-        .select("*")
-        .then(({ data }) => setAlimenti(data));
-      supabase
-        .from("passaggi")
-        .select("nome_cognome, scanned_at")
-        .then(({ data }) => setStoricoPassaggi(data));
-    }
+      // Ricarica sempre i dati aggiornati del membro dal database per sincronizzare ruolo e stato
+      let currentUser = parsed;
+      if (parsed?.id) {
+        const { data: freshUser, error: freshErr } = await supabase
+          .from("membres")
+          .select("*")
+          .eq("id", parsed.id)
+          .maybeSingle();
+
+        if (!freshErr && freshUser) {
+          currentUser = freshUser;
+          setUser(freshUser);
+          localStorage.setItem("unisp_user", JSON.stringify(freshUser));
+        }
+      }
+
+      const ruolo = currentUser?.tipologia_socio?.toUpperCase();
+
+      if (["STAFF", "ADMIN", "VOLONTARIO"].includes(ruolo)) {
+        fetchPrenotazioniOggi();
+      }
+
+      if (["STAFF", "ADMIN"].includes(ruolo)) {
+        fetchMembres();
+        loadDeleghe();
+        supabase
+          .from("alimenti")
+          .select("*")
+          .then(({ data }) => setAlimenti(data));
+        // Sostituisce la query su passaggi con partecipazioni allineata alla FK membre_id
+        supabase
+          .from("partecipazioni")
+          .select(
+            "membre_id, checked_in_at, membres!partecipazioni_membre_id_fkey(nome, cognome)",
+          )
+          .then(({ data }) => {
+            setStoricoPassaggi(
+              (data || []).map((p) => ({
+                ...p,
+                scanned_at: p.checked_in_at,
+                nome_cognome: p.membres
+                  ? `${p.membres.nome || ""} ${p.membres.cognome || ""}`.trim()
+                  : "",
+              })),
+            );
+          });
+      }
+    };
+
+    initDashboard();
   }, []);
 
   useEffect(() => {
@@ -1646,25 +1708,6 @@ export default function Dashboard() {
           onOpenArea={() => router.push("/area-riservata")}
         />
 
-        {isStaff && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("deleghe");
-                loadDeleghe();
-              }}
-              className={`px-4 py-2 rounded-full text-[10px] font-black uppercase tracking-widest transition-all ${
-                activeTab === "deleghe"
-                  ? "bg-blue-600 text-white"
-                  : "bg-white/5 text-slate-300 border border-white/10 hover:text-white"
-              }`}
-            >
-              Deleghe
-            </button>
-          </div>
-        )}
-
         {/* LOGICA D'AFFICHAGE DES ONGLETS */}
         {activeTab === "dashboard" ? (
           <StatsView
@@ -1680,6 +1723,10 @@ export default function Dashboard() {
             prenotazioni={prenotazioni}
             user={user}
             membres={membres}
+            onOpenDeleghe={() => {
+              setActiveTab("deleghe");
+              loadDeleghe();
+            }}
           />
         ) : activeTab === "membres" ? (
           <AdminView
@@ -1699,24 +1746,24 @@ export default function Dashboard() {
         ) : activeTab === "deleghe" ? (
           <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-black uppercase tracking-widest text-white">
-                Registro Deleghe Distribuzione
-              </h2>
+              <div className="flex items-center gap-3">
+                <h2 className="text-sm font-black uppercase tracking-widest text-white">
+                  Registro Deleghe Distribuzione
+                </h2>
+                {/* Contatore delle deleghe attualmente ATTIVE */}
+                <span className="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-black uppercase tracking-widest">
+                  {" "}
+                  {delegheList.filter((d) => d.stato === "ATTIVA").length}
+                </span>
+              </div>
               <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={delegaSearch}
-                  onChange={(e) => setDelegaSearch(e.target.value)}
-                  placeholder="Cerca delegante o delegato..."
-                  className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-blue-500"
-                />
                 <select
                   value={delegaStatoFilter}
                   onChange={(e) => setDelegaStatoFilter(e.target.value)}
                   className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-blue-500"
                 >
-                  <option value="TUTTI">Tutti gli stati</option>
                   <option value="ATTIVA">ATTIVA</option>
+                  <option value="TUTTI">Tutti gli stati</option>
                   <option value="USATA">USATA</option>
                   <option value="REVOCATA">REVOCATA</option>
                   <option value="SCADUTA">SCADUTA</option>
@@ -1732,27 +1779,16 @@ export default function Dashboard() {
               <div className="space-y-2.5">
                 {delegheList
                   .filter((d) => {
+                    // Filtra per stato mantenendo ATTIVA come predefinito
                     if (
                       delegaStatoFilter !== "TUTTI" &&
                       d.stato !== delegaStatoFilter
                     ) {
                       return false;
                     }
-                    const q = delegaSearch.trim().toLowerCase();
-                    if (!q) return true;
-                    const hay = [
-                      d.delegante?.nome,
-                      d.delegante?.cognome,
-                      d.delegato?.nome,
-                      d.delegato?.cognome,
-                      d.delegante?.codice_qr,
-                      d.delegato?.codice_qr,
-                    ]
-                      .filter(Boolean)
-                      .join(" ")
-                      .toLowerCase();
-                    return hay.includes(q);
+                    return true;
                   })
+
                   .map((d) => (
                     <div
                       key={d.id}

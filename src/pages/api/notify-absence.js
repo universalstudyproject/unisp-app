@@ -18,8 +18,14 @@ export default async function handler(req, res) {
     },
   });
 
+    // Verifica che il tipo di notifica sia valido (coerente con stato SOSPESO in membres)
+  if (!["WARNING", "SUSPENSION"].includes(type)) {
+    return res.status(400).json({ message: "Tipo di notifica non valido" });
+  }
+
   // Configurazione dei messaggi in base al tipo (6 o 7 assenze)
   const isSuspension = type === "SUSPENSION";
+
   
   const subject = isSuspension 
     ? `AVVISO IMPORTANTE: Sospensione Account UNISP - ${nome}`

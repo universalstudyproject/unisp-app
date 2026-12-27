@@ -1,9 +1,17 @@
 import nodemailer from "nodemailer";
 
 export default async function handler(req, res) {
-  if (req.method !== "POST") return res.status(405).send("Method not allowed");
+  // Restituisce una risposta JSON coerente con le altre route API
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
 
-  const { email, nome, numero_giornaliero } = req.body;
+  // Estrae i campi inviati dopo la registrazione in partecipazioni (supporta eventuale delega)
+  const { email, nome, numero_giornaliero, delegante_nome } = req.body || {};
+
+  if (!email) {
+    return res.status(400).json({ error: "Email mancante" });
+  }
 
   const now = new Date();
   const options = {
@@ -61,7 +69,12 @@ export default async function handler(req, res) {
 
             <div style="background: #1e293b; color: white; border-radius: 35px; padding: 50px 20px; margin: 30px 0; border: 4px solid ${design.colore};">
               <p style="font-size: 16px; text-transform: uppercase; font-weight: 800; margin: 0; color: ${design.colore}; letter-spacing: 2px;">Numero di Turno</p>
-              <h1 style="font-size: 130px; margin: 5px 0; line-height: 1; font-weight: 900; color: white;">${numero_giornaliero}</h1>
+              <h1 style="font-size: 130px; margin: 5px 0; line-height: 1; font-weight: 900; color: white;">${numero_giornaliero ?? "—"}</h1>
+              ${
+                delegante_nome
+                  ? `<p style="margin-top: 8px; font-size: 13px; font-weight: bold; color: #38bdf8;">Include ritiro delega: ${delegante_nome}</p>`
+                  : ""
+              }
               <p style="margin-top: 10px; font-size: 12px; font-weight: bold; text-transform: uppercase; opacity: 0.7;">Mostra questo ticket all'ingresso</p>
             </div>
 

@@ -7,6 +7,7 @@ export default function DistribuzioneView({
   user,
   membres,
   createLog,
+  onOpenDeleghe,
 }) {
   const [alimentiLocali, setAlimentiLocali] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -51,10 +52,14 @@ export default function DistribuzioneView({
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
 
-      const { data, error } = await supabase
-        .from("alimenti")
-        .select("*")
-        .gte("created_at", startOfDay.toISOString());
+      // Recupera gli alimenti dell'attività aperta (con fallback su created_at se non ancora caricata)
+      let query = supabase.from("alimenti").select("*");
+      if (activeAttivitaId) {
+        query = query.eq("attivita_id", activeAttivitaId);
+      } else {
+        query = query.gte("created_at", startOfDay.toISOString());
+      }
+      const { data, error } = await query;
 
       if (!error && data && data.length > 0) {
         setAlimentiLocali(data);
@@ -68,37 +73,39 @@ export default function DistribuzioneView({
     }
   };
 
-  // 2. SAUVEGARDE DES DELEGHE DANS LA TABLE ATTIVITA
-  const updateDelegheCloud = async (val) => {
-    if (!activeAttivitaId) return; // Sécurité : ne sauvegarde que si une activité est ouverte
-
-    const { error } = await supabase
-      .from("attivita")
-      .update({ numero_deleghe: val })
-      .eq("id", activeAttivitaId);
-
-    if (error) {
-      console.error("Erreur de sauvegarde des deleghe:", error);
-    } else if (createLog) {
-      await createLog("UPDATE_DELEGHE", `Numero deleghe aggiornato a: ${val}`);
-    }
-  };
 
   // 3. CHARGEMENT INITIAL ET SYNCHRO EN TEMPS RÉEL (MAGIE DU CLOUD)
   useEffect(() => {
     fetchAlimentiOggi();
 
-    // Cherche l'activité ouverte pour charger le vrai nombre de deleghe
+    // Recupera il numero reale di deleghe ATTIVE per l'attività aperta
+    const fetchDelegheAttiveCount = async (dataAttivita) => {
+      let query = supabase
+        .from("deleghe")
+        .select("id", { count: "exact", head: true })
+        .eq("stato", "ATTIVA");
+
+      if (dataAttivita) {
+        query = query.or(`data_delega.is.null,data_delega.eq.${dataAttivita}`);
+      }
+
+      const { count, error } = await query;
+      if (!error && count !== null) {
+        setNumeroDeleghe(count);
+      }
+    };
+
+    // Cerca l'attività aperta e carica il conteggio reale delle deleghe attive
     const fetchAttivitaAperta = async () => {
       const { data } = await supabase
         .from("attivita")
-        .select("id, numero_deleghe")
+        .select("id, data_attivita")
         .eq("stato", "APERTA")
         .maybeSingle();
 
       if (data) {
         setActiveAttivitaId(data.id);
-        setNumeroDeleghe(data.numero_deleghe || 0);
+        await fetchDelegheAttiveCount(data.data_attivita);
       }
     };
 
@@ -108,24 +115,21 @@ export default function DistribuzioneView({
         .from("membres")
         .select("*", { count: "exact", head: true })
         .in("tipologia_socio", ["ADMIN", "STAFF"]);
-        
+
       if (count !== null) setStaffCount(count);
     };
 
     fetchAttivitaAperta();
     fetchStaffCount();
 
-
-    // Écoute les changements des autres téléphones en direct !
+    // Ascolta in tempo reale le modifiche sulla tabella deleghe (creazione, validazione, uso, revoca)
     const subscription = supabase
-      .channel("sync_deleghe")
+      .channel("sync_deleghe_attive")
       .on(
         "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "attivita" },
-        (payload) => {
-          if (payload.new.stato === "APERTA") {
-            setNumeroDeleghe(payload.new.numero_deleghe || 0);
-          }
+        { event: "*", schema: "public", table: "deleghe" },
+        async () => {
+          await fetchAttivitaAperta();
         },
       )
       .subscribe();
@@ -201,11 +205,15 @@ export default function DistribuzioneView({
             });
 
           try {
-            // On envoie le fichier au serveur (Supabase)
+            // Passa attivitaId per rispettare il vincolo NOT NULL di alimenti.attivita_id
             const res = await fetch("/api/import-alimenti", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ data: processed, dateFile: dateRaw }),
+              body: JSON.stringify({
+                data: processed,
+                dateFile: dateRaw,
+                attivitaId: activeAttivitaId,
+              }),
             });
 
             if (res.ok) {
@@ -237,11 +245,14 @@ export default function DistribuzioneView({
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
 
-      // On efface les enregistrements de Supabase créés aujourd'hui
-      await supabase
-        .from("alimenti")
-        .delete()
-        .gte("created_at", startOfDay.toISOString());
+      // Elimina gli alimenti dell'attività aperta (evitando di toccare altre attività)
+      let delQuery = supabase.from("alimenti").delete();
+      if (activeAttivitaId) {
+        delQuery = delQuery.eq("attivita_id", activeAttivitaId);
+      } else {
+        delQuery = delQuery.gte("created_at", startOfDay.toISOString());
+      }
+      await delQuery;
 
       if (createLog) {
         await createLog(
@@ -276,6 +287,19 @@ export default function DistribuzioneView({
 
   return (
     <div className="space-y-6 pb-24 animate-in fade-in duration-500 relative">
+      {/* PULSANTE DELEGHE (VISIBILE SOLO IN DISTRIBUZIONE PER STAFF/ADMIN) */}
+      {isAuthorized && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => onOpenDeleghe?.()}
+            className="px-4 py-2 rounded-full text-[10px] font-black uppercase tracking-widest transition-all bg-white/5 text-slate-300 border border-white/10 hover:text-white hover:bg-blue-600 hover:border-blue-500"
+          >
+            Deleghe
+          </button>
+        </div>
+      )}
+
       {/* MODAL D'ERREUR CUSTOM */}
       {errorAlert && (
         <div className="fixed inset-0 z-[4000] flex items-center justify-center p-6 animate-in fade-in duration-300">
@@ -362,27 +386,7 @@ export default function DistribuzioneView({
       ) : (
         // ECRAN TABLEAU (Il y a des données dans le Cloud)
         <>
-          {/* NUOVA AREA DISCRETA (Solo Staff/Admin) */}
-          {isAuthorized && (
-            <div className="flex justify-end items-center gap-3 px-2 mb-4">
-              <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">
-                Deleghe:
-              </span>
-              <input
-                type="number"
-                min="0"
-                value={numeroDeleghe}
-                onChange={(e) =>
-                  setNumeroDeleghe(Math.max(0, parseInt(e.target.value) || 0))
-                }
-                onBlur={(e) =>
-                  updateDelegheCloud(Math.max(0, parseInt(e.target.value) || 0))
-                }
-                disabled={!activeAttivitaId}
-                className="w-14 h-7 bg-slate-900/50 border border-white/10 rounded-lg text-center text-white text-[10px] font-black outline-none focus:border-blue-500 transition-all disabled:opacity-50"
-              />
-            </div>
-          )}
+          
           <div className="flex justify-between items-end px-2">
             <div>
               <h2 className="text-blue-500 font-black text-sm uppercase tracking-tighter flex items-center gap-2">

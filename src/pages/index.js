@@ -241,14 +241,16 @@ export default function Login() {
           </button>
         </form>
         <div className="pt-2">
-          <a
-            href="/registrazione"
+          {/* Usa la navigazione lato client di Next.js per evitare un reload completo */}
+          <button
+            type="button"
+            onClick={() => router.push("/registrazione")}
             className="text-slate-400 text-xs hover:text-blue-400 transition-colors"
           >
-            Non hai un account? <span className="font-bold underline">Registrati</span>
-          </a>
+            Non hai un account?{" "}
+            <span className="font-bold underline">Registrati</span>
+          </button>
         </div>
-
       </div>
       <style jsx>{`
         @keyframes shake {

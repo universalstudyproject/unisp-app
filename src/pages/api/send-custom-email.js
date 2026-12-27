@@ -7,7 +7,8 @@ export default async function handler(req, res) {
 
   // 1. EXTRAIRE LES DONNÉES DU BODY
   // On ajoute 'allegatiUrls' pour gérer le multi-fichiers
-  const { email, nomeMembro, subject, message, allegatoUrl, allegatiUrls } = req.body;
+  const { email, nomeMembro, subject, message, allegatoUrl, allegatiUrls } =
+    req.body;
 
   if (!email || !subject || !message) {
     return res.status(400).json({ success: false, message: "Dati mancanti" });
@@ -16,13 +17,16 @@ export default async function handler(req, res) {
   // 2. PRÉPARER LES PIÈCES JOINTES (ATTACHMENTS)
   let attachments = [];
 
-  // Si on reçoit un tableau d'URLs (Multi-fichiers)
+  // Filtra eventuali URL non valide per evitare errori di Nodemailer sugli allegati
   if (allegatiUrls && Array.isArray(allegatiUrls)) {
-    attachments = allegatiUrls.map((url) => ({
-      filename: url.split("/").pop().split("?")[0], // Nettoie le nom du fichier (enlève les query params Supabase)
-      path: url,
-    }));
-  } 
+    attachments = allegatiUrls
+      .filter((url) => typeof url === "string" && /^https?:\/\//i.test(url))
+      .map((url) => ({
+        filename: url.split("/").pop().split("?")[0] || "allegato",
+        path: url,
+      }));
+  }
+
   // Si on reçoit juste une seule URL (Ancienne méthode)
   else if (allegatoUrl) {
     attachments.push({

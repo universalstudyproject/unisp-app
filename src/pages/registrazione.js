@@ -29,7 +29,6 @@ export default function Registrazione() {
   // File del certificato di iscrizione obbligatorio per gli studenti
   const [certificatoFile, setCertificatoFile] = useState(null);
 
-
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
     setForm((prev) => ({
@@ -39,7 +38,7 @@ export default function Registrazione() {
     setError("");
   };
 
-      const handleSubmit = async (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
     setSuccess("");
@@ -59,8 +58,16 @@ export default function Registrazione() {
       return;
     }
 
+    // Verifica il telefono lato client per evitare un errore 400 da /api/register
+    if (!form.telefono.trim()) {
+      setError("Il numero di telefono è obbligatorio");
+      return;
+    }
+
     if (form.is_studente && !certificatoFile) {
-      setError("Per gli studenti è obbligatorio caricare il certificato di iscrizione");
+      setError(
+        "Per gli studenti è obbligatorio caricare il certificato di iscrizione",
+      );
       return;
     }
 
@@ -119,7 +126,9 @@ export default function Registrazione() {
         certificato_iscrizione_url = certUrlData?.publicUrl || null;
 
         if (!certificato_iscrizione_url) {
-          throw new Error("Impossibile recuperare l'URL del certificato caricato");
+          throw new Error(
+            "Impossibile recuperare l'URL del certificato caricato",
+          );
         }
       }
 
@@ -162,14 +171,13 @@ export default function Registrazione() {
     }
   };
 
-
-
   return (
     <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-5 py-10">
       <div className="glass w-full max-w-lg p-8 rounded-[2.5rem] space-y-6 shadow-2xl border border-white/10">
         <div className="text-center space-y-2">
           <h1 className="text-2xl font-black italic text-white uppercase tracking-tighter">
-            UNISP <span className="text-blue-500 font-light">REGISTRAZIONE</span>
+            UNISP{" "}
+            <span className="text-blue-500 font-light">REGISTRAZIONE</span>
           </h1>
           <p className="text-slate-400 text-sm italic">
             Crea il tuo account associativo
@@ -245,9 +253,10 @@ export default function Registrazione() {
             <input
               type="tel"
               name="telefono"
-              placeholder="Telefono"
+              placeholder="Telefono *"
               value={form.telefono}
               onChange={handleChange}
+              required
               className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 outline-none placeholder:text-slate-500"
             />
           </div>
@@ -279,7 +288,7 @@ export default function Registrazione() {
             Sono uno studente / una studentessa
           </label>
 
-                    {form.is_studente && (
+          {form.is_studente && (
             <div className="space-y-3 bg-white/5 p-4 rounded-2xl border border-white/10">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -328,8 +337,7 @@ export default function Registrazione() {
             </div>
           )}
 
-
-            <div>
+          <div>
             <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">
               Documento d&apos;identità (PDF, JPG, PNG) *
             </label>
@@ -390,7 +398,8 @@ export default function Registrazione() {
             href="/"
             className="text-slate-400 text-xs hover:text-blue-400 transition-colors"
           >
-            Hai già un account? <span className="font-bold underline">Accedi</span>
+            Hai già un account?{" "}
+            <span className="font-bold underline">Accedi</span>
           </Link>
         </div>
       </div>

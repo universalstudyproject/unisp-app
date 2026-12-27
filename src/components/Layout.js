@@ -5,6 +5,7 @@ export default function Layout({
   children,
   onLogoutClick,
   onAdminClick,
+  onAreaClick,
   onProfiloClick,
   onMembriClick,
 }) {
@@ -112,7 +113,13 @@ export default function Layout({
                   <button
                     onClick={() => {
                       setMenuOpen(false);
-                      if (onMembriClick) onMembriClick();
+                      if (onMembriClick) {
+                        onMembriClick();
+                      } else {
+                        // Reindirizza a /dashboard aprendo la scheda membri se il callback non è passato
+                        localStorage.setItem("unisp_active_tab", "membres");
+                        router.push("/dashboard");
+                      }
                     }}
                     className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400 hover:bg-blue-500/10 rounded-xl transition-colors flex items-center gap-3"
                   >
@@ -139,7 +146,13 @@ export default function Layout({
                   <button
                     onClick={() => {
                       setMenuOpen(false);
-                      if (onAdminClick) onAdminClick();
+                      if (onAdminClick) {
+                        onAdminClick();
+                      } else {
+                        // Reindirizza a /dashboard aprendo il pannello principale se il callback non è passato
+                        localStorage.setItem("unisp_active_tab", "dashboard");
+                        router.push("/dashboard");
+                      }
                     }}
                     className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-400 hover:bg-emerald-500/10 rounded-xl transition-colors flex items-center gap-3"
                   >
@@ -169,36 +182,65 @@ export default function Layout({
                 {/* LIGNE DE SÉPARATION */}
                 {isStaff && <div className="h-px w-full bg-white/5 my-1" />}
 
-            {/* Profilo visibile per tutti i tipi di membro */}
-             <button
-               onClick={() => {
-                 setMenuOpen(false);
-                 if (onProfiloClick) {
-                   onProfiloClick();
-                 } else {
-                   router.push({ pathname: "/area-riservata", query: { tab: "profilo" } });
+                {/* La Mia Area visibile per tutti i tipi di membro */}
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (onAreaClick) {
+                      onAreaClick();
+                    } else {
+                      router.push("/area-riservata");
+                    }
+                  }}
+                  className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400 hover:bg-blue-500/10 rounded-xl transition-colors flex items-center gap-3"
+                >
+                  <svg
+                    className="w-4 h-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"
+                    />
+                  </svg>
+                  La Mia Area
+                </button>
 
-                 }
-               }}
-               className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-slate-200 hover:bg-white/10 rounded-xl transition-colors flex items-center gap-3"
-             >
-               <svg
-                 className="w-4 h-4"
-                 fill="none"
-                 stroke="currentColor"
-                 viewBox="0 0 24 24"
-               >
-                 <path
-                   strokeLinecap="round"
-                   strokeLinejoin="round"
-                   strokeWidth="2"
-                   d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-                 />
-               </svg>
-               Profilo
-             </button>
+                {/* Profilo visibile per tutti i tipi di membro */}
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (onProfiloClick) {
+                      onProfiloClick();
+                    } else {
+                      router.push({
+                        pathname: "/area-riservata",
+                        query: { tab: "profilo" },
+                      });
+                    }
+                  }}
+                  className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-slate-200 hover:bg-white/10 rounded-xl transition-colors flex items-center gap-3"
+                >
+                  <svg
+                    className="w-4 h-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
+                    />
+                  </svg>
+                  Profilo
+                </button>
 
-            
                 <button
                   onClick={() => {
                     setMenuOpen(false);
@@ -206,7 +248,7 @@ export default function Layout({
                       onLogoutClick();
                     } else {
                       localStorage.removeItem("unisp_user");
-                      localStorage.removeItem("active_tab");
+                      localStorage.removeItem("unisp_active_tab");
                       window.location.href = "/";
                     }
                   }}
