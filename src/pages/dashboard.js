@@ -1,10 +1,25 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Layout from "@/components/Layout";
 import { Html5Qrcode } from "html5-qrcode";
 import { supabase } from "@/lib/supabase";
 import { useRouter } from "next/router";
 import SubNavBar from "@/components/SubNavBar";
 import StatsView from "@/components/dashboard/StatsView";
+import AdminPanelModal from "@/components/dashboard/AdminPanelModal";
+import AttivitaModal from "@/components/dashboard/AttivitaModal";
+import RegistroDelegheView from "@/components/dashboard/RegistroDelegheView";
+import LogsExportModal from "@/components/dashboard/LogsExportModal";
+import ExitConfirmModal from "@/components/dashboard/ExitConfirmModal";
+import MembroDetailModal from "@/components/dashboard/MembroDetailModal";
+import FeedbackModal from "@/components/dashboard/FeedbackModal";
+import MassEmailModal from "@/components/dashboard/MassEmailModal";
+import QrScannerModal from "@/components/dashboard/QrScannerModal";
+import AlertModal from "@/components/dashboard/AlertModal";
+import ConfirmActionModal from "@/components/dashboard/ConfirmActionModal";
+import ProfiloModal from "@/components/dashboard/ProfiloModal";
+import AccessoNegatoView from "@/components/dashboard/AccessoNegatoView";
+import { useDashboardData } from "@/hooks/useDashboardData";
+import { useQrScanner } from "@/hooks/useQrScanner";
 import Image from "next/image";
 import {
   applicaDelegaAlCheckIn,
@@ -12,20 +27,29 @@ import {
   revocaDelega,
 } from "@/lib/deleghe";
 
-// Import dei sotto-componenti
 import AdminView from "@/components/dashboard/AdminView";
 import PassaggiView from "@/components/dashboard/PassaggiView";
 import DistribuzioneView from "@/components/dashboard/DistribuzioneView";
+import { processQrCheckIn } from "@/lib/dashboardScanner";
+
+// Importa le funzioni esportate dai moduli helper di dashboard
+import {
+  generateAllCardsBatch,
+  generateSingleCard,
+} from "@/lib/dashboardCards";
+import {
+  authorizeVolontaireAction,
+  resendSingleQrEmail,
+  revokeVolontaireAction,
+  updateMembreFieldAction,
+} from "@/lib/dashboardMembresActions";
 
 export default function Dashboard() {
   const router = useRouter();
   const [listaAttivita, setListaAttivita] = useState([]);
   const [attivitaView, setAttivitaView] = useState("list");
   const [mounted, setMounted] = useState(false);
-  const [showTipoMenu, setShowTipoMenu] = useState(false);
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [showTimePicker, setShowTimePicker] = useState(false);
-  const [calendarView, setCalendarView] = useState(new Date());
+
   const [prenotazioni, setPrenotazioni] = useState([]);
   const [membres, setMembres] = useState([]);
   const [singleEmailTarget, setSingleEmailTarget] = useState(null);
@@ -78,7 +102,8 @@ export default function Dashboard() {
   const [delegaStatoFilter, setDelegaStatoFilter] = useState("ATTIVA");
 
   // Carica le deleghe quando si apre la tab o al mount per STAFF/ADMIN
-  const loadDeleghe = async () => {
+  // Mantiene stabile il riferimento per evitare che useCallback/useEffect si riattivino
+  const loadDeleghe = useCallback(async () => {
     setDelegheLoading(true);
     try {
       const rows = await fetchDelegheList();
@@ -88,7 +113,7 @@ export default function Dashboard() {
     } finally {
       setDelegheLoading(false);
     }
-  };
+  }, []);
 
   // --- VARIABLES AVEC MÉMOIRE PERSISTANTE ---
   const [showMassEmailModal, setShowMassEmailModal] = useState(() =>
@@ -327,29 +352,35 @@ export default function Dashboard() {
   };
 
   // --- FUNZIONE DI LOGGING UNIVERSALE ---
-  const createLog = async (
-    action,
-    details,
-    targetId = null,
-    targetName = null,
-  ) => {
-    const currentUser = user || JSON.parse(localStorage.getItem("unisp_user"));
-    if (!currentUser) return;
-    try {
-      await supabase.from("logs").insert([
-        {
-          action,
-          operator_id: currentUser.id,
-          operator_name: `${currentUser.nome} ${currentUser.cognome}`,
-          details,
-          target_id: targetId,
-          target_name: targetName,
-        },
-      ]);
-    } catch (err) {
-      console.error("Errore log:", err);
-    }
-  };
+  // Mantiene stabile la funzione di logging legata all'utente corrente
+  const createLog = useCallback(
+    async (action, details, targetId = null, targetName = null) => {
+      let currentUser = user;
+      if (!currentUser && typeof window !== "undefined") {
+        try {
+          currentUser = JSON.parse(localStorage.getItem("unisp_user"));
+        } catch (err) {
+          console.error("Errore lettura unisp_user:", err);
+        }
+      }
+      if (!currentUser) return;
+      try {
+        await supabase.from("logs").insert([
+          {
+            action,
+            operator_id: currentUser.id,
+            operator_name: `${currentUser.nome} ${currentUser.cognome}`,
+            details,
+            target_id: targetId,
+            target_name: targetName,
+          },
+        ]);
+      } catch (err) {
+        console.error("Errore log:", err);
+      }
+    },
+    [user],
+  );
 
   const triggerAutoEmail = async (newMembersCount) => {
     if (newMembersCount <= 0) return;
@@ -602,196 +633,57 @@ export default function Dashboard() {
     });
   };
 
-  const generateAllCards = async () => {
-    const membriDaProcessare = membres.filter(
-      (m) => m.stato === "ATTIVO" && (!m.tessera_url || m.tessera_url === ""),
-    );
+  /*suite*/
 
-    if (membriDaProcessare.length === 0) {
-      setFeedback({
-        type: "info",
-        name: "TUTTO AGGIORNATO",
-        message: "Tutti i membri attivi possiedono già una tessera socio.",
-        icon: (
-          <svg
-            className="w-16 h-16 text-blue-300 mx-auto"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
-        ),
-        bgColor: "bg-blue-600",
-      });
-      return;
-    }
-
-    setIsProcessing(true);
-    let processati = 0;
-
-    for (let i = 0; i < membriDaProcessare.length; i += 3) {
-      const batch = membriDaProcessare.slice(i, i + 3);
-
-      setFeedback({
-        type: "loading",
-        message: `Generazione in corso: ${i + 1} di ${membriDaProcessare.length}...`,
-      });
-
-      await Promise.all(
-        batch.map(async (membro) => {
-          try {
-            const res = await fetch("/api/generate-single-card", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ memberId: membro.id }),
-            });
-            const data = await res.json();
-            if (data.success) processati++;
-          } catch (err) {
-            console.error(`Errore per ${membro.nome}:`, err);
-          }
-        }),
-      );
-
-      if (i + 3 < membriDaProcessare.length) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-    }
-
-    setIsProcessing(false);
-    setFeedback({
-      type: "success",
-      name: "PROCESSO COMPLETATO",
-      message: `Inviate ${processati} tessere su ${membriDaProcessare.length}`,
-      icon: (
-        <svg
-          className="w-16 h-16 text-emerald-300 mx-auto"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-            d="M5 13l4 4L19 7"
-          />
-        </svg>
-      ),
-      bgColor: "bg-emerald-600",
+  // Delega generazione tessere ed export log ai moduli dedicati
+  const generateAllCards = () =>
+    generateAllCardsBatch({
+      membres,
+      onFeedback: setFeedback,
+      onProcessing: setIsProcessing,
+      createLog,
+      fetchMembres,
     });
-    await createLog(
-      "GENERATE_CARDS_BATCH",
-      `Generate e inviate ${processati} nuove tessere su ${membriDaProcessare.length} richieste.`,
-    );
 
-    fetchMembres();
-  };
+  const handleSingleCardGeneration = (member) =>
+    generateSingleCard({
+      member,
+      onFeedback: setFeedback,
+      createLog,
+      fetchMembres,
+    });
 
-  const downloadMonthlyLogs = async () => {
-    if (selectedMonths.length === 0) return alert("Seleziona almeno un mese");
-    setShowLogModal(false);
-    setIsProcessing(true);
-    try {
-      for (const monthIdx of selectedMonths) {
-        const year = new Date().getFullYear();
-        const firstDay = new Date(year, monthIdx, 1).toISOString();
-        const lastDay = new Date(
-          year,
-          monthIdx + 1,
-          0,
-          23,
-          59,
-          59,
-        ).toISOString();
+  const downloadMonthlyLogs = () =>
+    downloadMonthlyLogsFile({
+      selectedMonths,
+      monthsList,
+      onCloseModal: () => setShowLogModal(false),
+      onProcessing: setIsProcessing,
+      createLog,
+    });
 
-        const { data: logs } = await supabase
-          .from("logs")
-          .select("*")
-          .gte("created_at", firstDay)
-          .lte("created_at", lastDay)
-          .order("created_at", { ascending: true });
-
-        if (logs && logs.length > 0) {
-          const monthName = monthsList[monthIdx].toUpperCase();
-          let content = `REGISTRO UNISP - ${monthName} ${year}\n\n`;
-          logs.forEach((l) => {
-            content += `[${new Date(l.created_at).toLocaleString()}] ${l.action}\nOP: ${l.operator_name}\nDETTAGLI: ${l.details}\n${l.target_name ? `TARGET: ${l.target_name}\n` : ""}---\n`;
-          });
-
-          const blob = new Blob([content], { type: "text/plain" });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = `LOG_${monthName}.txt`;
-
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
-
-          await createLog(
-            "EXPORT_LOGS",
-            `Esportati i registri di sicurezza per il mese di ${monthName} ${year}`,
-          );
-
-          if (selectedMonths.length > 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1200));
-          }
-        }
-      }
-    } finally {
-      setIsProcessing(false);
+  useEffect(() => {
+    if (activeTab !== "passages") {
+      window.history.pushState(
+        { tab: activeTab },
+        null,
+        window.location.pathname,
+      );
     }
-  };
+  }, [activeTab]);
 
-  const fetchPrenotazioniOggi = async () => {
-    const { data, error } = await supabase
-      .from("partecipazioni")
-      .select(
-        `id, checked_in_at, numero_giornaliero, stato, attivita ( tipo ), membres!partecipazioni_membre_id_fkey ( nome, cognome, tipologia_socio )`,
-      )
-      .order("checked_in_at", { ascending: false });
+  useEffect(() => {
+    localStorage.setItem("unisp_active_tab", activeTab);
+  }, [activeTab]);
 
-    if (error) {
-      console.error("Erreur de chargement des partecipazioni:", error);
-    }
-    if (data) setPrenotazioni(data);
-  };
-
-  const fetchMembres = async () => {
-    const { data } = await supabase
-      .from("membres")
-      .select("*")
-      .order("cognome", { ascending: true });
-    if (data) setMembres(data);
-  };
-
-  const authorizeVolontaire = async (id) => {
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 48);
-    const target = membres.find((m) => m.id === id);
-    await supabase
-      .from("membres")
-      .update({
-        auth_scan_active: true,
-        auth_scan_expires_at: expiresAt.toISOString(),
-      })
-      .eq("id", id);
-    await createLog(
-      "AUTHORIZE_VOLUNTEER",
-      "Abilitato scanner (48h)",
-      id,
-      `${target?.nome} ${target?.cognome}`,
-    );
-    fetchMembres();
-  };
+  const { fetchMembres, fetchPrenotazioniOggi } = useDashboardData({
+    activeTab,
+    user,
+    setMembres,
+    setPrenotazioni,
+    setAlimenti,
+    setStoricoPassaggi,
+  });
 
   useEffect(() => {
     if (activeTab === "dashboard" && user) {
@@ -824,441 +716,42 @@ export default function Dashboard() {
 
       fetchFreshStats();
     }
-  }, [activeTab, user]);
+  }, [activeTab, user, fetchMembres]);
 
-  useEffect(() => {
-    if (activeTab !== "passages") {
-      window.history.pushState(
-        { tab: activeTab },
-        null,
-        window.location.pathname,
-      );
-    }
-  }, [activeTab]);
+  const authorizeVolontaire = (id) =>
+    authorizeVolontaireAction({ id, membres, createLog, fetchMembres });
 
-  useEffect(() => {
-    localStorage.setItem("unisp_active_tab", activeTab);
-  }, [activeTab]);
+  const revokeVolontaire = (id) =>
+    revokeVolontaireAction({ id, membres, createLog, fetchMembres });
 
-  const revokeVolontaire = async (id) => {
-    const target = membres.find((m) => m.id === id);
-    await supabase
-      .from("membres")
-      .update({ auth_scan_active: false, auth_scan_expires_at: null })
-      .eq("id", id);
-    await createLog(
-      "REVOKE_VOLUNTEER",
-      "Revocata autorizzazione",
-      id,
-      `${target?.nome} ${target?.cognome}`,
-    );
-    fetchMembres();
-  };
+  const updateMembreField = (membreId, field, newValue) =>
+    updateMembreFieldAction({
+      membreId,
+      field,
+      newValue,
+      selectedMembre,
+      setMembres,
+      setSelectedMembre,
+      setIsProcessing,
+      createLog,
+    });
 
-  const handleSingleCardGeneration = async (member) => {
-    setFeedback({ type: "loading", message: "Generazione in corso..." });
+  const handleScanSuccess = useCallback(
+    (qrCode) =>
+      processQrCheckIn({
+        qrCode,
+        createLog,
+        onFeedback: setFeedback,
+        onRefreshPrenotazioni: fetchPrenotazioniOggi,
+        onRefreshDeleghe: loadDeleghe,
+      }),
+    [createLog, fetchPrenotazioniOggi, loadDeleghe],
+  );
 
-    try {
-      const res = await fetch("/api/generate-single-card", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberId: member.id }),
-      });
+  const reSendSingleEmail = (member) =>
+    resendSingleQrEmail({ member, onFeedback: setFeedback, createLog });
 
-      const data = await res.json();
-
-      if (data.success) {
-        setFeedback({
-          type: "success",
-          name: "OPERAZIONE RIUSCITA",
-          message: "Tessera generata e inviata correttamente!",
-          icon: (
-            <svg
-              className="w-16 h-16 text-white mx-auto"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="3"
-                d="M5 13l4 4L19 7"
-              />
-            </svg>
-          ),
-          bgColor: "bg-emerald-600",
-        });
-        await createLog(
-          "GENERATE_CARD_SINGLE",
-          "Tessera generata e inviata via email",
-          member.id,
-          `${member.nome} ${member.cognome}`,
-        );
-        fetchMembres();
-      } else {
-        throw new Error(data.message);
-      }
-    } catch (err) {
-      setFeedback({ type: "error", message: "Errore: " + err.message });
-    }
-  };
-
-  const updateMembreField = async (membreId, field, newValue) => {
-    setIsProcessing(true);
-    try {
-      const oldValue = selectedMembre[field];
-      await supabase
-        .from("membres")
-        .update({ [field]: newValue })
-        .eq("id", membreId);
-      await createLog(
-        `UPDATE_${field.toUpperCase()}`,
-        `Da ${oldValue} a ${newValue}`,
-        membreId,
-        `${selectedMembre.nome} ${selectedMembre.cognome}`,
-      );
-      setMembres((prev) =>
-        prev.map((m) => (m.id === membreId ? { ...m, [field]: newValue } : m)),
-      );
-      setSelectedMembre((prev) => ({ ...prev, [field]: newValue }));
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  const handleScanSuccess = async (qrCode) => {
-    // 0. CONTROLLO ATTIVITÀ APERTA
-    const { data: attivitaAperta, error: attErr } = await supabase
-      .from("attivita")
-      .select("*")
-      .eq("stato", "APERTA")
-      .maybeSingle();
-
-    if (attErr || !attivitaAperta) {
-      return setFeedback({
-        name: "ERRORE",
-        bgColor: "bg-red-600",
-        message: "NESSUNA ATTIVITÀ APERTA",
-        icon: (
-          <svg
-            className="w-16 h-16 text-white mx-auto"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-            />
-          </svg>
-        ),
-      });
-    }
-
-    // 1. Cerchiamo il membro tramite QR
-    const { data: membre } = await supabase
-      .from("membres")
-      .select("id, nome, cognome, stato, email")
-      .eq("codice_qr", qrCode.trim())
-      .single();
-
-    if (!membre)
-      return setFeedback({
-        name: "SCONOSCIUTO",
-        bgColor: "bg-slate-900",
-        message: "QR NON VALIDO",
-        icon: (
-          <svg
-            className="w-16 h-16 text-red-500 mx-auto"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636"
-            />
-          </svg>
-        ),
-      });
-
-    const nomComplet = `${membre.nome} ${membre.cognome}`;
-
-    if (membre.stato?.toUpperCase() !== "ATTIVO")
-      return setFeedback({
-        name: nomComplet,
-        bgColor: "bg-red-600",
-        message: membre.stato.toUpperCase(),
-        icon: (
-          <svg
-            className="w-16 h-16 text-white mx-auto"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
-            />
-          </svg>
-        ),
-      });
-
-    // Controlla se il membro è già registrato in partecipazioni per questa attività
-    const { data: check } = await supabase
-      .from("partecipazioni")
-      .select("numero_giornaliero")
-      .eq("membre_id", membre.id)
-      .eq("attivita_id", attivitaAperta.id)
-      .maybeSingle();
-
-    if (check)
-      return setFeedback({
-        name: nomComplet,
-        bgColor: "bg-blue-500",
-        message:
-          attivitaAperta.tipo === "DISTRIBUZIONE"
-            ? `GIÀ PASSATO: N° ${check.numero_giornaliero}`
-            : "GIÀ REGISTRATO",
-        icon: (
-          <svg
-            className="w-16 h-16 text-white mx-auto"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
-        ),
-      });
-
-    // 3. Registriamo il nuovo passaggio associandolo all'attività aperta
-    const payload = {
-      membre_id: membre.id,
-      attivita_id: attivitaAperta.id,
-    };
-
-    if (attivitaAperta.tipo !== "DISTRIBUZIONE") {
-      payload.numero_giornaliero = null;
-    }
-
-    // Inserisce la presenza nella tabella partecipazioni (sostituisce prenotazioni)
-    const { data: newPrenotazione, error: insErr } = await supabase
-      .from("partecipazioni")
-      .insert([
-        {
-          ...payload,
-          stato: payload?.stato || "PRESENTE",
-          checked_in_at: payload?.checked_in_at || new Date().toISOString(),
-        },
-      ])
-      .select("id, numero_giornaliero")
-      .single();
-
-    if (!insErr && newPrenotazione) {
-      const numero = newPrenotazione.numero_giornaliero;
-
-      // Controlla se il socio scansionato ha una delega ATTIVA da ritirare
-      let delegaUsata = null;
-      if (attivitaAperta.tipo === "DISTRIBUZIONE") {
-        let delegaQuery = supabase
-          .from("deleghe")
-          .select(
-            `
-          id,
-          delegante_id,
-          data_delega,
-          delegante:membres!deleghe_delegante_id_fkey (id, nome, cognome)
-        `,
-          )
-          .eq("delegato_id", membre.id)
-          .eq("stato", "ATTIVA");
-
-        if (attivitaAperta.data_attivita) {
-          delegaQuery = delegaQuery.or(
-            `data_delega.is.null,data_delega.eq.${attivitaAperta.data_attivita}`,
-          );
-        }
-
-        const { data: delegaAttiva } = await delegaQuery
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (delegaAttiva) {
-          const nowIso = new Date().toISOString();
-
-          // Collega il delegante alla partecipazione registrata
-          await supabase
-            .from("partecipazioni")
-            .update({ delega_da_membre_id: delegaAttiva.delegante_id })
-            .eq("id", newPrenotazione.id);
-
-          await supabase
-            .from("deleghe")
-            .update({ stato: "USATA", usata_at: nowIso, updated_at: nowIso })
-            .eq("id", delegaAttiva.id);
-
-          await supabase
-            .from("attivita")
-            .update({
-              numero_deleghe: (attivitaAperta.numero_deleghe || 0) + 1,
-            })
-            .eq("id", attivitaAperta.id);
-
-          delegaUsata = delegaAttiva;
-        }
-      }
-
-      // 4. Logica Dinamica per Feedback e Email
-      if (attivitaAperta.tipo === "DISTRIBUZIONE") {
-        const deleganteNome = delegaUsata?.delegante
-          ? `${delegaUsata.delegante.nome} ${delegaUsata.delegante.cognome}`
-          : null;
-
-        await createLog(
-          delegaUsata ? "DELEGA_USATA" : "SCAN_SUCCESS",
-          deleganteNome
-            ? `Ingresso N° ${numero} + delega usata per ${deleganteNome} (delega_id=${delegaUsata.id})`
-            : `Ingresso registrato: N° ${numero} (Attività: ${attivitaAperta.tipo})`,
-          delegaUsata?.delegante_id || membre.id,
-          deleganteNome || nomComplet,
-        );
-
-        fetch("/api/notify-entry", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: membre.email,
-            nome: membre.nome,
-            numero_giornaliero: numero,
-          }),
-        }).catch((e) => console.error("Errore invio email conferma:", e));
-
-        setFeedback({
-          name: deleganteNome
-            ? `${nomComplet} (DELEGA: ${deleganteNome})`
-            : nomComplet,
-          bgColor: "bg-green-600",
-          message: deleganteNome
-            ? `ENTRATA VALIDA: N° ${numero} · RITIRO ANCHE PER ${deleganteNome}`
-            : `ENTRATA VALIDA: N° ${numero}`,
-          icon: (
-            <svg
-              className="w-16 h-16 text-white mx-auto"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="3"
-                d="M5 13l4 4L19 7"
-              />
-            </svg>
-          ),
-        });
-      } else {
-        await createLog(
-          "PRESENZA_REGISTRATA",
-          `Presenza registrata (Attività: ${attivitaAperta.tipo})`,
-          membre.id,
-          nomComplet,
-        );
-
-        setFeedback({
-          name: nomComplet,
-          bgColor: "bg-green-600",
-          message: "",
-          icon: (
-            <svg
-              className="w-24 h-24 text-white mx-auto drop-shadow-lg"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="3"
-                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          ),
-        });
-      }
-
-      fetchPrenotazioniOggi();
-      if (delegaUsata) {
-        loadDeleghe();
-      }
-
-      setTimeout(() => setFeedback(null), 4000);
-    }
-  };
-
-  const reSendSingleEmail = async (m) => {
-    setFeedback({ type: "loading", message: `Invio in corso a ${m.nome}...` });
-
-    try {
-      const res = await fetch("/api/send-single-qr", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memberId: m.id }),
-      });
-
-      const data = await res.json();
-
-      if (data.success) {
-        setFeedback({
-          type: "success",
-          message: `Email inviata con successo!`,
-        });
-        await createLog(
-          "EMAIL_SINGLE_SENT",
-          `Inviato manualmente QR a ${m.nome} ${m.cognome}`,
-        );
-      } else {
-        throw new Error(data.message || "Errore durante l'invio");
-      }
-    } catch (err) {
-      setFeedback({ type: "error", message: `Errore: ${err.message}` });
-    }
-  };
-
-  const handleLogout = async () => {
-    try {
-      await createLog("LOGOUT", "Uscita dal sistema");
-    } catch (err) {
-      console.error("Errore durante il salvataggio del log di logout:", err);
-    }
-
-    try {
-      const { error } = await supabase.auth.signOut();
-      if (error) {
-        console.error("Errore durante la disconnessione Supabase Auth:", error);
-      }
-    } catch (err) {
-      console.error("Errore imprevisto durante signOut:", err);
-    } finally {
-      localStorage.removeItem("unisp_user");
-      localStorage.removeItem("unisp_active_tab");
-      window.location.href = "/";
-    }
-  };
+  /* suite 3 */
 
   useEffect(() => {
     let scanner = null;
@@ -1295,84 +788,7 @@ export default function Dashboard() {
         }
       }
     };
-  }, [scanning, manualInput]);
-
-  const startScanner = async () => {
-    const tipologia = user?.tipologia_socio?.toUpperCase();
-
-    if (tipologia === "ADMIN" || tipologia === "STAFF") {
-      setManualInput(false);
-      setScanning(true);
-      return;
-    }
-
-    if (tipologia === "VOLONTARIO") {
-      try {
-        const { data, error } = await supabase
-          .from("membres")
-          .select("auth_scan_active, auth_scan_expires_at, tipologia_socio")
-          .eq("id", user.id)
-          .single();
-
-        if (error) throw error;
-
-        const updatedUser = { ...user, ...data };
-        localStorage.setItem("unisp_user", JSON.stringify(updatedUser));
-        setUser(updatedUser);
-
-        if (isAuthValid(updatedUser)) {
-          setManualInput(false);
-          setScanning(true);
-        } else {
-          setModalAlert({
-            title: "ACCESSO NEGATO",
-            message:
-              "Autorizzazione scaduta o non attiva. Contatta l'amministratore.",
-            icon: (
-              <svg
-                className="w-10 h-10 mx-auto mb-4 text-red-400 drop-shadow-[0_0_20px_rgba(248,113,113,0.7)]"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="1.5"
-                  d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"
-                />
-              </svg>
-            ),
-          });
-        }
-      } catch (err) {
-        console.error("Errore verifica live volontario:", err);
-        alert("Errore di connessione. Riprova.");
-      }
-      return;
-    }
-
-    setModalAlert({
-      title: "NON AUTORIZZATO",
-      message:
-        "Solo lo staff e i volontari autorizzati possono usare lo scanner.",
-      icon: (
-        <svg
-          className="w-10 h-10 mx-auto mb-4 text-red-400 drop-shadow-[0_0_20px_rgba(248,113,113,0.7)]"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="1.5"
-            d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"
-          />
-        </svg>
-      ),
-    });
-  };
+  }, [scanning, manualInput, handleScanSuccess]);
 
   useEffect(() => {
     setMounted(true);
@@ -1436,7 +852,7 @@ export default function Dashboard() {
     };
 
     initDashboard();
-  }, []);
+  }, [router, fetchMembres, fetchPrenotazioniOggi, loadDeleghe]);
 
   useEffect(() => {
     const handleBackButton = (e) => {
@@ -1482,71 +898,22 @@ export default function Dashboard() {
     return () => {
       window.removeEventListener("popstate", handleBackButton);
     };
-  }, [selectedMembre, showLogModal, showExitModal, scanning, feedback]);
-
-  if (!mounted || isProcessing) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center relative overflow-hidden">
-        <div className="w-48 h-[3px] bg-slate-800 rounded-full overflow-hidden relative">
-          <div className="absolute top-0 left-0 h-full bg-blue-500 w-full animate-pulse shadow-[0_0_15px_rgba(59,130,246,0.6)]" />
-        </div>
-        <span className="mt-6 text-blue-500/40 text-[8px] font-black uppercase tracking-[0.4em]">
-          Caricamento
-        </span>
-      </div>
-    );
-  }
+  }, [
+    selectedMembre,
+    showLogModal,
+    showExitModal,
+    scanning,
+    feedback,
+    showMassEmailModal,
+    showLogsExportModal,
+    showAttivitaModal,
+  ]);
 
   // --- BLOCAGE DE SÉCURITÉ POUR LES MEMBRES NON ACTIFS ---
   const isVolontarioOrPassivo = ["VOLONTARIO", "PASSIVO"].includes(
     user?.tipologia_socio?.toUpperCase(),
   );
   const isNotActive = user?.stato?.toUpperCase() !== "ATTIVO";
-
-  if (isVolontarioOrPassivo && isNotActive) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 animate-in fade-in duration-700">
-        <div className="glass p-8 rounded-[3rem] border border-red-500/20 bg-slate-900/80 max-w-md w-full text-center shadow-2xl space-y-6 relative overflow-hidden">
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-32 h-32 bg-red-500/20 blur-[50px] rounded-full pointer-events-none" />
-          <div className="w-20 h-20 bg-red-500/10 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
-            <svg
-              className="w-10 h-10 text-red-500 drop-shadow-[0_0_15px_rgba(239,68,68,0.5)]"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-                d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"
-              />
-            </svg>
-          </div>
-          <h1 className="text-white text-2xl font-black uppercase tracking-widest">
-            Accesso Negato
-          </h1>
-          <p className="text-slate-400 text-sm leading-relaxed">
-            Non puoi accedere all&apos;applicazione perché il tuo stato attuale
-            è:
-          </p>
-          <div className="inline-block px-6 py-3 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-500 font-black uppercase tracking-widest text-xl shadow-[0_0_15px_rgba(239,68,68,0.2)]">
-            {user?.stato || "Sconosciuto"}
-          </div>
-          <p className="text-slate-500 text-xs mt-4">
-            Contatta lo staff per maggiori informazioni e per regolarizzare la
-            tua posizione.
-          </p>
-          <button
-            onClick={handleLogout}
-            className="mt-8 w-full py-4 rounded-2xl bg-white/5 border border-white/10 text-white font-bold uppercase text-xs tracking-widest hover:bg-white/10 transition-colors active:scale-95"
-          >
-            Torna al Login (Esci)
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   const ruoloCorrente = user?.tipologia_socio?.toUpperCase();
   const isStaff = ruoloCorrente === "STAFF" || ruoloCorrente === "ADMIN";
@@ -1582,82 +949,83 @@ export default function Dashboard() {
     return matchStato && matchRuolo;
   });
 
-  const handleAvviaAttivita = async () => {
-    setIsProcessing(true);
+  const handleLogout = async () => {
     try {
-      const finalTipo =
-        attivitaForm.tipo === "ALTRO"
-          ? attivitaForm.tipoCustom.toUpperCase()
-          : attivitaForm.tipo;
-
-      const { error } = await supabase
-        .from("attivita")
-        .insert([
-          {
-            tipo: finalTipo,
-            data_attivita: attivitaForm.data,
-            ora_attivita: attivitaForm.ora,
-            luogo: attivitaForm.luogo,
-            note: attivitaForm.note,
-            stato: "APERTA",
-          },
-        ])
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      await createLog(
-        "AVVIA_ATTIVITA",
-        `Avviata nuova attività: ${finalTipo} presso ${attivitaForm.luogo}`,
-      );
-
-      setShowAttivitaModal(false);
-      setEmailForm({
-        subject: `Nuova ${finalTipo} in programma`,
-        message: `Vi informiamo che l'attività di ${finalTipo.toLowerCase()} si terrà il ${attivitaForm.data.split("-").reverse().join("/")} alle ore ${attivitaForm.ora}, presso ${attivitaForm.luogo}.\n\nEventuali deleghe devono essere inviate entro le ore 12:00 del giorno stesso all’indirizzo: unisp.spesa@gmail.com\n\nInvitiamo chi deve prendere treno/bus o andare a lavoro a presentarsi in anticipo per ricevere i primi numeri.\n\nDurante l'attività, chiediamo la collaborazione di tutti per scaricare i prodotti dal furgone e sistemare i cartoni negli appositi contenitori.\n\n${
-          attivitaForm.note ? `${attivitaForm.note}\n\n` : ""
-        }Grazie a ciascuno per il supporto \n\nUNISP – Ferrara`,
-      });
-
-      setAttivitaForm({
-        tipo: "DISTRIBUZIONE",
-        tipoCustom: "",
-        data: new Date().toISOString().split("T")[0],
-        ora: new Date().toTimeString().substring(0, 5),
-        luogo: "Darsena (via Darsena 81/A)",
-        note: "",
-      });
-
-      setAttivitaView("list");
-      fetchAttivita();
-      setShowAttivitaModal(false);
-      setShowMassEmailModal(true);
+      await createLog("LOGOUT", "Uscita dal sistema");
     } catch (err) {
-      console.error(err);
-      setModalAlert({
-        title: "ERRORE",
-        message: "Impossibile avviare l'attività. Riprova.",
-        icon: (
-          <svg
-            className="w-10 h-10 mx-auto mb-4 text-red-400 drop-shadow-[0_0_20px_rgba(248,113,113,0.7)]"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.5"
-              d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-            />
-          </svg>
-        ),
-      });
+      console.error("Errore durante il salvataggio del log di logout:", err);
+    }
+
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error("Errore durante la disconnessione Supabase Auth:", error);
+      }
+    } catch (err) {
+      console.error("Errore imprevisto durante signOut:", err);
     } finally {
-      setIsProcessing(false);
+      localStorage.removeItem("unisp_user");
+      localStorage.removeItem("unisp_active_tab");
+      window.location.href = "/";
     }
   };
+
+  const { startScanner } = useQrScanner({
+    user,
+    setUser,
+    scanning,
+    setScanning,
+    manualInput,
+    setManualInput,
+    onScanSuccess: handleScanSuccess,
+    setModalAlert,
+    isAuthValid,
+    overlays: {
+      selectedMembre,
+      setSelectedMembre,
+      showLogModal,
+      setShowLogModal,
+      showExitModal,
+      setShowExitModal,
+      feedback,
+      setFeedback,
+      showMassEmailModal,
+      setShowMassEmailModal,
+      showLogsExportModal,
+      showAttivitaModal,
+    },
+  });
+
+  if (!mounted || isProcessing) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center relative overflow-hidden">
+        <div className="w-48 h-0.75 bg-slate-800 rounded-full overflow-hidden relative">
+          <div className="absolute top-0 left-0 h-full bg-blue-500 w-full animate-pulse shadow-[0_0_15px_rgba(59,130,246,0.6)]" />
+        </div>
+        <span className="mt-6 text-blue-500/40 text-[8px] font-black uppercase tracking-[0.4em]">
+          Caricamento
+        </span>
+      </div>
+    );
+  }
+
+  if (isVolontarioOrPassivo && isNotActive) {
+    return <AccessoNegatoView stato={user?.stato} onLogout={handleLogout} />;
+  }
+
+  const handleAvviaAttivita = () =>
+    avviaAttivitaAction({
+      attivitaForm,
+      createLog,
+      setIsProcessing,
+      setShowAttivitaModal,
+      setEmailForm,
+      setAttivitaForm,
+      setAttivitaView,
+      fetchAttivita,
+      setShowMassEmailModal,
+      setModalAlert,
+    });
 
   return (
     <Layout
@@ -1744,110 +1112,16 @@ export default function Dashboard() {
             triggerAutoEmail={triggerAutoEmail}
           />
         ) : activeTab === "deleghe" ? (
-          <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h2 className="text-sm font-black uppercase tracking-widest text-white">
-                  Registro Deleghe Distribuzione
-                </h2>
-                {/* Contatore delle deleghe attualmente ATTIVE */}
-                <span className="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-black uppercase tracking-widest">
-                  {" "}
-                  {delegheList.filter((d) => d.stato === "ATTIVA").length}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={delegaStatoFilter}
-                  onChange={(e) => setDelegaStatoFilter(e.target.value)}
-                  className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-blue-500"
-                >
-                  <option value="ATTIVA">ATTIVA</option>
-                  <option value="TUTTI">Tutti gli stati</option>
-                  <option value="USATA">USATA</option>
-                  <option value="REVOCATA">REVOCATA</option>
-                  <option value="SCADUTA">SCADUTA</option>
-                </select>
-              </div>
-            </div>
-
-            {delegheLoading ? (
-              <p className="text-xs text-slate-400 text-center py-8">
-                Caricamento deleghe...
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {delegheList
-                  .filter((d) => {
-                    // Filtra per stato mantenendo ATTIVA come predefinito
-                    if (
-                      delegaStatoFilter !== "TUTTI" &&
-                      d.stato !== delegaStatoFilter
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  })
-
-                  .map((d) => (
-                    <div
-                      key={d.id}
-                      className="flex flex-wrap items-center justify-between gap-3 bg-white/5 border border-white/10 rounded-2xl px-4 py-3 text-xs"
-                    >
-                      <div className="space-y-0.5">
-                        <p className="text-white font-black uppercase">
-                          {d.delegante?.nome} {d.delegante?.cognome}
-                          <span className="text-slate-400 font-semibold mx-2">
-                            →
-                          </span>
-                          <span className="text-blue-400">
-                            {d.delegato?.nome} {d.delegato?.cognome}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          Data delega:{" "}
-                          {d.data_delega
-                            ? d.data_delega.split("-").reverse().join("/")
-                            : "Qualsiasi"}
-                          {" · "}
-                          Creata:{" "}
-                          {new Date(d.created_at).toLocaleString("it-IT")}
-                          {d.usata_at
-                            ? ` · Usata: ${new Date(d.usata_at).toLocaleString("it-IT")}`
-                            : ""}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
-                            d.stato === "ATTIVA"
-                              ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-                              : d.stato === "USATA"
-                                ? "bg-blue-500/15 text-blue-400 border-blue-500/30"
-                                : "bg-slate-500/15 text-slate-300 border-white/10"
-                          }`}
-                        >
-                          {d.stato}
-                        </span>
-                        {d.stato === "ATTIVA" && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await revocaDelega(d.id);
-                              await loadDeleghe();
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 text-[10px] font-black uppercase tracking-widest hover:bg-red-600/30"
-                          >
-                            Revoca
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
+          <RegistroDelegheView
+            delegheList={delegheList}
+            delegheLoading={delegheLoading}
+            delegaStatoFilter={delegaStatoFilter}
+            onChangeFilter={setDelegaStatoFilter}
+            onRevocaDelega={async (delegaId) => {
+              await revocaDelega(delegaId);
+              await loadDeleghe();
+            }}
+          />
         ) : null}
       </div>
 
@@ -1872,1254 +1146,130 @@ export default function Dashboard() {
         </button>
       )}
 
-      {/* MODALE PANNELLO ADMIN PRINCIPALE */}
-      {showLogModal && (
-        <div className="fixed inset-0 z-[1000] flex items-start pt-28 justify-center p-6 animate-in fade-in duration-300">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
-            onClick={() => setShowLogModal(false)}
-          ></div>
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-sm rounded-[3rem] p-8 shadow-2xl">
-            <h2 className="text-white font-black text-center uppercase tracking-[0.2em] mb-8 text-sm">
-              Pannello Admin
-            </h2>
-
-            <div className="flex flex-col gap-3 mb-8">
-              <button
-                onClick={() => {
-                  setShowLogModal(false);
-                  setShowMassEmailModal(true);
-                }}
-                className="w-full bg-blue-600/10 border border-blue-500/30 py-4 rounded-2xl font-black text-blue-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
+      <AdminPanelModal
+        isOpen={showLogModal}
+        onClose={() => setShowLogModal(false)}
+        onOpenMassEmail={() => setShowMassEmailModal(true)}
+        onOpenAttivita={() => setShowAttivitaModal(true)}
+        onOpenLogsExport={() => setShowLogsExportModal(true)}
+        onRequestGenerateCards={() =>
+          setConfirmAction({
+            title: "Genera PDF",
+            message:
+              "Verrà generato un documento PDF con le tessere fedeltà di tutti i membri attivi.",
+            icon: (
+              <svg
+                className="w-10 h-10 mx-auto mb-4 text-purple-400 drop-shadow-[0_0_20px_rgba(168,85,247,0.7)]"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
               >
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2.5"
-                    d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                  />
-                </svg>
-                Invia Email Massive
-              </button>
-
-              <button
-                onClick={() =>
-                  setConfirmAction({
-                    title: "Genera PDF",
-                    message:
-                      "Verrà generato un documento PDF con le tessere fedeltà di tutti i membri attivi.",
-                    icon: (
-                      <svg
-                        className="w-10 h-10 mx-auto mb-4 text-purple-400 drop-shadow-[0_0_20px_rgba(168,85,247,0.7)]"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.5"
-                          d="M15 9h3.75M15 12h3.75M15 15h3.75M4.5 19.5h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5zm6-10.125a1.875 1.875 0 11-3.75 0 1.875 1.875 0 013.75 0zm1.294 6.336a6.721 6.721 0 01-3.17.789 6.721 6.721 0 01-3.168-.789 3.376 3.376 0 016.338 0z"
-                        />
-                      </svg>
-                    ),
-                    color: "purple",
-                    onConfirm: () => {
-                      generateAllCards();
-                      setConfirmAction(null);
-                    },
-                  })
-                }
-                className="w-full bg-purple-600/10 border border-purple-500/30 py-4 rounded-2xl font-black text-purple-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
-              >
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2.5"
-                    d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"
-                  />
-                </svg>
-                Genera Carte Fedeltà
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-3 pt-6 border-t border-white/5">
-              <button
-                onClick={() => {
-                  setShowLogModal(false);
-                  setShowAttivitaModal(true);
-                }}
-                className="w-full bg-amber-500/10 border border-amber-500/30 py-4 rounded-2xl font-black text-amber-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
-              >
-                Gestione Attività
-              </button>
-
-              <button
-                onClick={() => {
-                  setShowLogModal(false);
-                  setShowLogsExportModal(true);
-                }}
-                className="w-full bg-emerald-500/10 border border-emerald-500/30 py-4 rounded-2xl font-black text-emerald-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
-              >
-                Gestione Logs
-              </button>
-
-              <button
-                onClick={() => setShowLogModal(false)}
-                className="w-full bg-white/5 py-4 mt-2 rounded-2xl font-black text-slate-400 uppercase text-[10px] border border-white/10 active:scale-95 transition-all"
-              >
-                Chiudi
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODALE GESTIONE ATTIVITÀ (DASHBOARD COMPLETO) */}
-      {showAttivitaModal && (
-        <div className="fixed inset-0 z-[1000] flex items-start pt-16 justify-center p-4 animate-in fade-in duration-300 overflow-y-auto">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl min-h-[120%]"
-            onClick={() => setShowAttivitaModal(false)}
-          ></div>
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-md rounded-[3rem] shadow-2xl my-auto flex flex-col overflow-hidden">
-            <div className="p-8 border-b border-white/10 flex justify-between items-center bg-slate-900/50">
-              <h2 className="text-white font-black uppercase tracking-[0.2em] text-sm">
-                {attivitaView === "list"
-                  ? "Storico Attività"
-                  : "Nuova Attività"}
-              </h2>
-              {attivitaView === "list" ? (
-                <button
-                  onClick={() => setAttivitaView("create")}
-                  className="bg-amber-500 text-slate-900 px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest shadow-[0_0_15px_rgba(245,158,11,0.4)] active:scale-95 transition-all"
-                >
-                  + Crea Nuova
-                </button>
-              ) : (
-                <button
-                  onClick={() => setAttivitaView("list")}
-                  className="bg-white/10 text-white px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest active:scale-95 transition-all"
-                >
-                  Indietro
-                </button>
-              )}
-            </div>
-
-            <div className="p-8">
-              {attivitaView === "list" && (
-                <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-700 [&::-webkit-scrollbar-thumb]:rounded-full">
-                  {listaAttivita.length === 0 ? (
-                    <p className="text-center text-slate-500 font-bold text-xs uppercase tracking-widest py-10">
-                      Nessuna attività registrata.
-                    </p>
-                  ) : (
-                    listaAttivita.map((att) => {
-                      const isAperta = att.stato === "APERTA";
-                      return (
-                        <div
-                          key={att.id}
-                          className={`relative p-5 rounded-3xl border transition-all ${
-                            isAperta
-                              ? "bg-emerald-900/20 border-emerald-500/50 shadow-[0_0_20px_rgba(16,185,129,0.1)]"
-                              : "bg-slate-900/50 border-white/5 opacity-75"
-                          }`}
-                        >
-                          <div
-                            className={`absolute top-5 right-5 w-3 h-3 rounded-full ${isAperta ? "bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.8)] animate-pulse" : "bg-slate-600"}`}
-                          ></div>
-
-                          <div className="flex flex-col gap-1 mb-4 pr-6">
-                            <span
-                              className={`text-[10px] font-black uppercase tracking-widest ${isAperta ? "text-emerald-400" : "text-slate-500"}`}
-                            >
-                              {att.stato}
-                            </span>
-                            <span className="text-white font-black text-lg uppercase tracking-tight">
-                              {att.tipo}
-                            </span>
-                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-bold text-slate-400 mt-1">
-                              <span className="flex items-center gap-1">
-                                {att.data_attivita
-                                  ?.split("-")
-                                  .reverse()
-                                  .join("/")}
-                              </span>
-                              <span className="flex items-center gap-1">
-                                {att.ora_attivita?.substring(0, 5)}
-                              </span>
-                              <span className="flex items-center gap-1 text-slate-500 w-full mt-1">
-                                {att.luogo || "Sede Centrale"}
-                              </span>
-                            </div>
-                          </div>
-
-                          {isAperta && (
-                            <button
-                              onClick={() =>
-                                handleChiudiAttivita(att.id, att.tipo)
-                              }
-                              className="w-full mt-2 bg-red-500/10 border border-red-500/30 text-red-400 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all active:scale-95 flex items-center justify-center gap-2"
-                            >
-                              Chiudi Attività
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-
-              {attivitaView === "create" && (
-                <div className="space-y-4 animate-in slide-in-from-right duration-300">
-                  <div className="relative">
-                    <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
-                      Tipo di Attività
-                    </label>
-                    <button
-                      onClick={() => {
-                        setShowTipoMenu(!showTipoMenu);
-                        setShowDatePicker(false);
-                        setShowTimePicker(false);
-                      }}
-                      className={`w-full flex items-center justify-between gap-3 bg-slate-900 border ${
-                        showTipoMenu
-                          ? "border-amber-500 text-white shadow-[0_0_15px_rgba(245,158,11,0.3)]"
-                          : "border-white/10 text-slate-300 hover:bg-white/5 hover:border-amber-500/50"
-                      } text-sm font-bold rounded-2xl px-5 py-4 transition-all relative z-[200]`}
-                    >
-                      <span className="capitalize">
-                        {attivitaForm.tipo.toLowerCase()}
-                      </span>
-                    </button>
-
-                    {showTipoMenu && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-[150]"
-                          onClick={() => setShowTipoMenu(false)}
-                        ></div>
-                        <div className="absolute top-full left-0 right-0 mt-2 bg-[#0f172a] border border-slate-700 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden z-[200]">
-                          <div className="p-2 flex flex-col gap-1">
-                            {[
-                              {
-                                val: "DISTRIBUZIONE",
-                                label: "Distribuzione",
-                                icon: "📦",
-                              },
-                              {
-                                val: "RIUNIONE",
-                                label: "Riunione",
-                                icon: "👥",
-                              },
-                              {
-                                val: "EVENTO",
-                                label: "Evento Speciale",
-                                icon: "⭐",
-                              },
-                              { val: "ALTRO", label: "Altro...", icon: "✏️" },
-                            ].map((opt, idx) => (
-                              <React.Fragment key={opt.val}>
-                                <button
-                                  onClick={() => {
-                                    setAttivitaForm({
-                                      ...attivitaForm,
-                                      tipo: opt.val,
-                                    });
-                                    setShowTipoMenu(false);
-                                  }}
-                                  className={`w-full text-left px-4 py-3 text-[12px] font-bold rounded-xl transition-colors flex items-center gap-3 ${attivitaForm.tipo === opt.val ? "bg-amber-500/10 text-amber-400" : "text-slate-300 hover:bg-white/5 hover:text-white"}`}
-                                >
-                                  <span className="text-base">{opt.icon}</span>
-                                  {opt.label}
-                                </button>
-                                {idx === 2 && (
-                                  <div className="h-px w-full bg-white/5 my-1" />
-                                )}
-                              </React.Fragment>
-                            ))}
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  <div
-                    className={`overflow-hidden transition-all duration-300 ${attivitaForm.tipo === "ALTRO" ? "max-h-24 opacity-100" : "max-h-0 opacity-0"}`}
-                  >
-                    <input
-                      type="text"
-                      placeholder="Specifica il tipo..."
-                      value={attivitaForm.tipoCustom}
-                      onChange={(e) =>
-                        setAttivitaForm({
-                          ...attivitaForm,
-                          tipoCustom: e.target.value,
-                        })
-                      }
-                      className="w-full bg-slate-900/50 border border-amber-500/50 rounded-2xl px-5 py-4 text-amber-400 outline-none focus:border-amber-400 transition-all font-bold text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
-                      Luogo
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Es: Sede Centrale"
-                      value={attivitaForm.luogo}
-                      onChange={(e) =>
-                        setAttivitaForm({
-                          ...attivitaForm,
-                          luogo: e.target.value,
-                        })
-                      }
-                      className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-amber-500 transition-all font-bold text-sm"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 relative z-[150]">
-                    <div className="relative">
-                      <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
-                        Data
-                      </label>
-                      <button
-                        onClick={() => {
-                          setShowDatePicker(!showDatePicker);
-                          setShowTimePicker(false);
-                          setShowTipoMenu(false);
-                        }}
-                        className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-white/10 text-slate-300 rounded-2xl px-5 py-4 font-bold text-sm"
-                      >
-                        <span>
-                          {attivitaForm.data.split("-").reverse().join("/")}
-                        </span>
-                      </button>
-
-                      {showDatePicker && (
-                        <>
-                          <div
-                            className="fixed inset-0 z-[150]"
-                            onClick={() => setShowDatePicker(false)}
-                          ></div>
-                          <div className="absolute top-full left-0 mt-2 p-4 w-[260px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-2xl z-[200]">
-                            <div className="flex justify-between items-center mb-4">
-                              <button
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  setCalendarView(
-                                    new Date(
-                                      calendarView.getFullYear(),
-                                      calendarView.getMonth() - 1,
-                                      1,
-                                    ),
-                                  );
-                                }}
-                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 rounded-lg"
-                              >
-                                &lt;
-                              </button>
-                              <span className="text-white font-black text-[10px] uppercase tracking-widest">
-                                {calendarView.toLocaleString("it-IT", {
-                                  month: "long",
-                                  year: "numeric",
-                                })}
-                              </span>
-                              <button
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  setCalendarView(
-                                    new Date(
-                                      calendarView.getFullYear(),
-                                      calendarView.getMonth() + 1,
-                                      1,
-                                    ),
-                                  );
-                                }}
-                                className="text-slate-400 hover:text-white p-1.5 bg-white/5 rounded-lg"
-                              >
-                                &gt;
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-7 gap-1 text-center">
-                              {(() => {
-                                const year = calendarView.getFullYear();
-                                const month = calendarView.getMonth();
-                                const daysInMonth = new Date(
-                                  year,
-                                  month + 1,
-                                  0,
-                                ).getDate();
-                                const firstDay = new Date(
-                                  year,
-                                  month,
-                                  1,
-                                ).getDay();
-                                const startDay =
-                                  firstDay === 0 ? 6 : firstDay - 1;
-                                const days = Array(startDay)
-                                  .fill(null)
-                                  .concat(
-                                    Array.from(
-                                      { length: daysInMonth },
-                                      (_, i) => i + 1,
-                                    ),
-                                  );
-                                return days.map((d, i) => {
-                                  if (!d) return <div key={`empty-${i}`}></div>;
-                                  const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-                                  const isSelected =
-                                    attivitaForm.data === dateStr;
-                                  return (
-                                    <button
-                                      key={i}
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        setAttivitaForm({
-                                          ...attivitaForm,
-                                          data: dateStr,
-                                        });
-                                        setShowDatePicker(false);
-                                      }}
-                                      className={`w-7 h-7 rounded-full text-[10px] font-black flex items-center justify-center mx-auto ${isSelected ? "bg-amber-500 text-slate-900" : "text-slate-300 hover:bg-white/10"}`}
-                                    >
-                                      {d}
-                                    </button>
-                                  );
-                                });
-                              })()}
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    <div className="relative">
-                      <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
-                        Ora
-                      </label>
-                      <button
-                        onClick={() => {
-                          setShowTimePicker(!showTimePicker);
-                          setShowDatePicker(false);
-                          setShowTipoMenu(false);
-                        }}
-                        className="w-full flex items-center justify-between gap-2 bg-slate-900 border border-white/10 text-slate-300 rounded-2xl px-5 py-4 font-bold text-sm"
-                      >
-                        <span>{attivitaForm.ora}</span>
-                      </button>
-
-                      {showTimePicker && (
-                        <>
-                          <div
-                            className="fixed inset-0 z-[150]"
-                            onClick={() => setShowTimePicker(false)}
-                          ></div>
-                          <div className="absolute top-full right-0 mt-2 p-4 w-[220px] bg-[#0f172a] border border-slate-700 rounded-3xl shadow-2xl z-[200] flex gap-3">
-                            <div className="flex-1 h-48 overflow-y-auto pr-1">
-                              {Array.from({ length: 24 }, (_, i) =>
-                                String(i).padStart(2, "0"),
-                              ).map((h) => (
-                                <button
-                                  key={`h-${h}`}
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    setAttivitaForm({
-                                      ...attivitaForm,
-                                      ora: `${h}:${attivitaForm.ora.split(":")[1] || "00"}`,
-                                    });
-                                  }}
-                                  className="w-full py-2 mb-1 rounded-xl text-[12px] font-black text-slate-300 hover:bg-white/10"
-                                >
-                                  {h}
-                                </button>
-                              ))}
-                            </div>
-                            <div className="flex-1 h-48 overflow-y-auto pr-1">
-                              {Array.from({ length: 60 }, (_, i) =>
-                                String(i).padStart(2, "0"),
-                              ).map((m) => (
-                                <button
-                                  key={`m-${m}`}
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    setAttivitaForm({
-                                      ...attivitaForm,
-                                      ora: `${attivitaForm.ora.split(":")[0] || "12"}:${m}`,
-                                    });
-                                    setShowTimePicker(false);
-                                  }}
-                                  className="w-full py-2 mb-1 rounded-xl text-[12px] font-black text-slate-300 hover:bg-white/10"
-                                >
-                                  {m}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    <label className="text-[10px] font-black text-amber-400 uppercase ml-2 mb-2 block">
-                      Note (Opzionale)
-                    </label>
-                    <textarea
-                      rows="2"
-                      placeholder="Aggiungi una descrizione o nota..."
-                      value={attivitaForm.note}
-                      onChange={(e) =>
-                        setAttivitaForm({
-                          ...attivitaForm,
-                          note: e.target.value,
-                        })
-                      }
-                      className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-amber-500 text-sm"
-                    ></textarea>
-                  </div>
-
-                  <button
-                    onClick={handleAvviaAttivita}
-                    disabled={
-                      attivitaForm.tipo === "ALTRO" &&
-                      !attivitaForm.tipoCustom.trim()
-                    }
-                    className="w-full bg-amber-500 disabled:opacity-50 py-4 mt-6 rounded-2xl font-black text-slate-900 uppercase text-[10px] tracking-widest active:scale-95 transition-all"
-                  >
-                    Avvia Attività
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="p-6 border-t border-white/5 bg-slate-900/30">
-              <button
-                onClick={() => {
-                  setShowAttivitaModal(false);
-                  setShowLogModal(true);
-                }}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5"
-              >
-                Torna al Pannello
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODALE GESTIONE LOGS */}
-      {showLogsExportModal && (
-        <div className="fixed inset-0 z-[1000] flex items-start pt-28 justify-center p-6 animate-in fade-in duration-300">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
-            onClick={() => setShowLogsExportModal(false)}
-          ></div>
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-sm rounded-[3rem] p-8 shadow-2xl">
-            <h2 className="text-white font-black text-center uppercase tracking-[0.2em] mb-6 text-sm">
-              Esporta Logs
-            </h2>
-
-            <div className="grid grid-cols-3 gap-2 mb-8">
-              {monthsList.map((month, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => toggleMonth(idx)}
-                  className={`py-3 rounded-xl text-[10px] font-bold border transition-all ${
-                    selectedMonths.includes(idx)
-                      ? "bg-emerald-600/20 border-emerald-500 text-emerald-400"
-                      : "bg-white/5 border-white/10 text-slate-500"
-                  }`}
-                >
-                  {month.substring(0, 3)}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-col gap-3">
-              <button
-                onClick={() => {
-                  if (selectedMonths.length === 0) {
-                    setConfirmAction({
-                      title: "Mese Mancante",
-                      message:
-                        "Seleziona almeno un mese dalla griglia qui sotto per scaricare i log.",
-                      color: "amber",
-                      onConfirm: () => setConfirmAction(null),
-                    });
-                    return;
-                  }
-                  setConfirmAction({
-                    title: "Download Log",
-                    message:
-                      "Stai per scaricare i registri attività per i mesi selezionati.",
-                    color: "emerald",
-                    onConfirm: () => {
-                      downloadMonthlyLogs();
-                      setConfirmAction(null);
-                    },
-                  });
-                }}
-                className="w-full bg-emerald-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest"
-              >
-                Scarica file log
-              </button>
-              <button
-                onClick={() => {
-                  setShowLogsExportModal(false);
-                  setShowLogModal(true);
-                }}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-400 uppercase text-[10px] border border-white/10"
-              >
-                Indietro
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODALE LOGOUT */}
-      {showExitModal && (
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-6">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
-            onClick={() => setShowExitModal(false)}
-          ></div>
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-sm rounded-[3rem] p-10 text-center shadow-2xl">
-            <h2 className="text-white font-black text-2xl uppercase mb-2 leading-none">
-              Vuoi uscire?
-            </h2>
-            <div className="flex flex-col gap-3 mt-8">
-              <button
-                onClick={handleLogout}
-                className="w-full bg-red-600 py-4 rounded-2xl font-black text-white uppercase tracking-widest"
-              >
-                Sì, Esci
-              </button>
-              <button
-                onClick={() => setShowExitModal(false)}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-300 uppercase border border-white/10"
-              >
-                Annulla
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODALE DETTAGLI MEMBRO */}
-      {selectedMembre && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-[400] flex items-start pt-25 justify-center p-4">
-          <div className="glass w-full max-w-md rounded-[2.5rem] border border-white/10 flex flex-col overflow-hidden max-h-[85vh]">
-            <div className="p-6 bg-[#1e293b] border-b border-white/10 flex justify-between items-center">
-              <h2 className="text-xl uppercase flex gap-2 flex-wrap justify-center">
-                <span className="text-blue-500 font-light">
-                  {selectedMembre.nome}
-                </span>
-                <span className="text-white font-black">
-                  {selectedMembre.cognome}
-                </span>
-              </h2>
-              <button
-                onClick={() => setSelectedMembre(null)}
-                className="text-white text-2xl"
-              >
-                &times;
-              </button>
-            </div>
-            <div className="p-6 overflow-y-auto space-y-3">
-              {Object.entries(selectedMembre).map(([k, v]) => {
-                if (
-                  [
-                    "id",
-                    "password",
-                    "created_at",
-                    "nome",
-                    "cognome",
-                    "auth_scan_active",
-                    "auth_scan_expires_at",
-                    "mail_sent",
-                  ].includes(k)
-                )
-                  return null;
-
-                const isLink = typeof v === "string" && v.startsWith("http");
-                const isEditableByAdmin =
-                  isAdmin &&
-                  ["email", "telefono", "matricola", "nome_corso"].includes(k);
-
-                return (
-                  <div
-                    key={k}
-                    className="bg-white/5 p-4 rounded-2xl border border-white/5"
-                  >
-                    <div className="flex justify-between items-center mb-1">
-                      <p className="text-[9px] uppercase text-blue-400 font-black">
-                        {k.replace(/_/g, " ")}
-                      </p>
-                      {isEditableByAdmin && (
-                        <span className="text-[7px] text-slate-500 uppercase font-bold tracking-widest">
-                          Modificabile
-                        </span>
-                      )}
-                    </div>
-
-                    {k === "tipologia_socio" ? (
-                      <select
-                        value={v || ""}
-                        onChange={(e) =>
-                          updateMembreField(
-                            selectedMembre.id,
-                            k,
-                            e.target.value,
-                          )
-                        }
-                        className="w-full bg-slate-800 text-white text-sm font-bold p-2 rounded-lg outline-none border border-white/10"
-                      >
-                        {["PASSIVO", "VOLONTARIO", "ADMIN", "STAFF"].map(
-                          (opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                    ) : k === "stato" ? (
-                      <select
-                        value={v || ""}
-                        onChange={(e) =>
-                          updateMembreField(
-                            selectedMembre.id,
-                            k,
-                            e.target.value,
-                          )
-                        }
-                        className="w-full bg-slate-800 text-white text-sm font-bold p-2 rounded-lg outline-none border border-white/10"
-                      >
-                        {["ATTIVO", "INATTIVO", "SOSPESO", "ESCLUSO"].map(
-                          (opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                    ) : isEditableByAdmin ? (
-                      <input
-                        type="text"
-                        defaultValue={v || ""}
-                        onBlur={(e) => {
-                          if (e.target.value !== (v || "")) {
-                            updateMembreField(
-                              selectedMembre.id,
-                              k,
-                              e.target.value,
-                            );
-                          }
-                        }}
-                        placeholder={`Inserisci ${k.replace(/_/g, " ")}`}
-                        className="w-full bg-slate-800 text-white text-sm font-bold p-2 rounded-lg outline-none border border-white/10 focus:border-blue-500 transition-colors"
-                      />
-                    ) : isLink ? (
-                      <a
-                        href={v}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-green-500 text-sm font-medium break-all"
-                      >
-                        Vedi Documento
-                      </a>
-                    ) : k === "telefono" && v ? (
-                      <button
-                        onClick={() =>
-                          setConfirmAction({
-                            title: "Chiamata Rapida",
-                            message: `Vuoi avviare una telefonata verso ${selectedMembre.nome} ${selectedMembre.cognome}?`,
-                            color: "blue",
-                            onConfirm: () => {
-                              window.location.href = `tel:${v}`;
-                              setConfirmAction(null);
-                            },
-                          })
-                        }
-                        className="text-blue-400 text-sm font-bold"
-                      >
-                        {v}
-                      </button>
-                    ) : k === "email" && v ? (
-                      <button
-                        onClick={() =>
-                          setConfirmAction({
-                            title: "Invia Email",
-                            message: `Aprire il client di posta per scrivere a ${v}?`,
-                            color: "blue",
-                            onConfirm: () => {
-                              setConfirmAction(null);
-                              setSingleEmailTarget(selectedMembre);
-                              setShowMassEmailModal(true);
-                            },
-                          })
-                        }
-                        className="text-blue-400 text-sm font-bold break-all text-left"
-                      >
-                        {v}
-                      </button>
-                    ) : (
-                      <p className="text-slate-100 text-sm font-medium">
-                        {String(v || "-")}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-
-              {/* SEZIONE AZIONI TESSERA SINGOLA */}
-              <div className="mt-6">
-                {selectedMembre.stato === "ATTIVO" && (
-                  <button
-                    onClick={() =>
-                      setConfirmAction({
-                        title: "Genera e Invia",
-                        message: `Vuoi generare la tessera per ${selectedMembre.nome} e inviarla subito via email?`,
-                        color: "purple",
-                        onConfirm: () => {
-                          handleSingleCardGeneration(selectedMembre);
-                          setConfirmAction(null);
-                        },
-                      })
-                    }
-                    className="w-full bg-purple-600/10 border border-purple-500/30 py-4 rounded-2xl font-black text-purple-400 uppercase text-[10px] tracking-widest"
-                  >
-                    Genera e Invia Tessera
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="p-6 border-t border-white/5">
-              <button
-                onClick={() => setSelectedMembre(null)}
-                className="w-full bg-blue-600 py-4 rounded-2xl font-bold text-white uppercase"
-              >
-                Chiudi
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* FEEDBACK SCANNER / GENERAZIONE / INVIO */}
-      {feedback && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6">
-          <div
-            className="absolute inset-0 bg-slate-950/80 backdrop-blur-2xl"
-            onClick={() => feedback.type !== "loading" && setFeedback(null)}
-          ></div>
-
-          <div
-            className={`relative ${feedback.bgColor || "bg-slate-900"} w-full max-w-sm rounded-[3.5rem] p-10 shadow-2xl border border-white/30 text-center`}
-          >
-            <div className="text-7xl mb-6 flex justify-center">
-              {feedback.type === "loading" ? (
-                <div className="w-16 h-16 border-4 border-white/20 border-t-white rounded-full animate-spin"></div>
-              ) : (
-                feedback.icon
-              )}
-            </div>
-
-            <h3 className="text-white text-xs font-black uppercase mb-4 opacity-70">
-              {feedback.name}
-            </h3>
-
-            <p className="text-white text-2xl font-black uppercase tracking-tighter mb-2 leading-none">
-              {feedback.message}
-            </p>
-
-            {feedback.type !== "loading" ? (
-              <button
-                onClick={() => setFeedback(null)}
-                className="mt-12 bg-white text-slate-900 px-10 py-4 rounded-full text-[11px] font-black uppercase shadow-xl"
-              >
-                Continua
-              </button>
-            ) : (
-              <p className="mt-8 text-white/50 text-[9px] uppercase font-bold tracking-[0.2em] animate-pulse">
-                Attendere, non chiudere...
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {showMassEmailModal && (
-        <div className="fixed inset-0 z-[2000] flex items-start pt-28 justify-center p-4">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
-            onClick={() => {
-              setShowMassEmailModal(false);
-              setShowLogModal(true);
-            }}
-          ></div>
-
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-lg rounded-[3rem] p-8 shadow-2xl overflow-y-auto max-h-[80vh]">
-            <div className="text-center mb-6">
-              <h2 className="text-white font-black text-xl uppercase tracking-tighter">
-                Nuova Comunicazione
-              </h2>
-              <p className="text-blue-400 text-[10px] font-bold uppercase mt-1">
-                {singleEmailTarget
-                  ? `Destinatario: ${singleEmailTarget.nome} ${singleEmailTarget.cognome}`
-                  : `Target: ${membriTarget.length} Membri Selezionati`}
-              </p>
-            </div>
-
-            {!singleEmailTarget && (
-              <div className="space-y-4 mb-6">
-                <div>
-                  <label className="text-[9px] font-black text-slate-500 uppercase ml-2 mb-1 block">
-                    Filtra per Stato
-                  </label>
-                  <div className="flex flex-nowrap w-full gap-1.5">
-                    {["ATTIVO", "INATTIVO", "SOSPESO", "ESCLUSO"].map((s) => (
-                      <button
-                        key={s}
-                        onClick={() =>
-                          setFilters({
-                            ...filters,
-                            stati: filters.stati.includes(s)
-                              ? filters.stati.filter((i) => i !== s)
-                              : [...filters.stati, s],
-                          })
-                        }
-                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black border truncate ${
-                          filters.stati.includes(s)
-                            ? "bg-blue-600 border-blue-500 text-white"
-                            : "bg-white/5 border-white/10 text-slate-400"
-                        }`}
-                      >
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[9px] font-black text-slate-500 uppercase ml-2 mb-1 block">
-                    Filtra per Ruolo
-                  </label>
-                  <div className="flex flex-nowrap w-full gap-1.5">
-                    {["PASSIVO", "VOLONTARIO", "STAFF", "ADMIN"].map((r) => (
-                      <button
-                        key={r}
-                        onClick={() =>
-                          setFilters({
-                            ...filters,
-                            ruoli: filters.ruoli.includes(r)
-                              ? filters.ruoli.filter((i) => i !== r)
-                              : [...filters.ruoli, r],
-                          })
-                        }
-                        className={`flex-1 px-1 py-1.5 rounded-xl text-[8px] font-black border truncate ${
-                          filters.ruoli.includes(r)
-                            ? "bg-emerald-600 border-emerald-500 text-white"
-                            : "bg-white/5 border-white/10 text-slate-400"
-                        }`}
-                      >
-                        {r}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-5">
-              <div>
-                <label className="text-[10px] font-black text-blue-400 uppercase ml-2 mb-2 block">
-                  Oggetto della Email
-                </label>
-                <input
-                  type="text"
-                  placeholder="Inserisci l'oggetto..."
-                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 font-bold"
-                  value={emailForm.subject}
-                  onChange={(e) =>
-                    setEmailForm({ ...emailForm, subject: e.target.value })
-                  }
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.5"
+                  d="M15 9h3.75M15 12h3.75M15 15h3.75M4.5 19.5h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5zm6-10.125a1.875 1.875 0 11-3.75 0 1.875 1.875 0 013.75 0zm1.294 6.336a6.721 6.721 0 01-3.17.789 6.721 6.721 0 01-3.168-.789 3.376 3.376 0 016.338 0z"
                 />
-              </div>
+              </svg>
+            ),
+            color: "purple",
+            onConfirm: () => {
+              generateAllCards();
+              setConfirmAction(null);
+            },
+          })
+        }
+      />
 
-              <div>
-                <label className="text-[10px] font-black text-blue-400 uppercase ml-2 mb-2 block">
-                  Messaggio
-                </label>
-                <textarea
-                  rows="5"
-                  placeholder="Ti scriviamo per..."
-                  className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white outline-none focus:border-blue-500 text-sm leading-relaxed"
-                  value={emailForm.message}
-                  onChange={(e) =>
-                    setEmailForm({ ...emailForm, message: e.target.value })
-                  }
-                ></textarea>
-              </div>
+      <AttivitaModal
+        isOpen={showAttivitaModal}
+        onClose={() => setShowAttivitaModal(false)}
+        onBackToAdmin={() => {
+          setShowAttivitaModal(false);
+          setShowLogModal(true);
+        }}
+        attivitaView={attivitaView}
+        setAttivitaView={setAttivitaView}
+        listaAttivita={listaAttivita}
+        attivitaForm={attivitaForm}
+        setAttivitaForm={setAttivitaForm}
+        onChiudiAttivita={handleChiudiAttivita}
+        onAvviaAttivita={handleAvviaAttivita}
+      />
 
-              <div className="space-y-3">
-                <label className="text-[10px] font-black text-blue-400 uppercase ml-2 block">
-                  Allega Documenti
-                </label>
+      <LogsExportModal
+        isOpen={showLogsExportModal}
+        onClose={() => setShowLogsExportModal(false)}
+        onBackToAdmin={() => setShowLogModal(true)}
+        monthsList={monthsList}
+        selectedMonths={selectedMonths}
+        onToggleMonth={toggleMonth}
+        onRequestConfirm={setConfirmAction}
+        onDownloadLogs={downloadMonthlyLogs}
+      />
 
-                <div className="relative">
-                  <input
-                    type="file"
-                    id="fileUpload"
-                    className="hidden"
-                    multiple
-                    onChange={handleFileChange}
-                  />
+      <ExitConfirmModal
+        isOpen={showExitModal}
+        onClose={() => setShowExitModal(false)}
+        onConfirmLogout={handleLogout}
+      />
 
-                  <label
-                    htmlFor="fileUpload"
-                    className="w-full flex items-center justify-center gap-3 p-4 rounded-2xl border-2 border-dashed cursor-pointer border-white/10 bg-white/5 hover:border-blue-500/50"
-                  >
-                    <span className="text-[10px] font-black uppercase text-slate-400">
-                      Aggiungi File
-                    </span>
-                  </label>
+      <MembroDetailModal
+        membre={selectedMembre}
+        isAdmin={isAdmin}
+        onClose={() => setSelectedMembre(null)}
+        onUpdateField={updateMembreField}
+        onRequestConfirm={setConfirmAction}
+        onOpenSingleEmail={(membre) => {
+          setSingleEmailTarget(membre);
+          setShowMassEmailModal(true);
+        }}
+        onGenerateSingleCard={handleSingleCardGeneration}
+      />
 
-                  {selectedFiles.length > 0 && (
-                    <div className="mt-4 space-y-2 max-h-32 overflow-y-auto pr-1">
-                      {selectedFiles.map((file, index) => (
-                        <div
-                          key={index}
-                          className="flex items-center justify-between bg-slate-800/50 p-3 rounded-xl border border-white/5"
-                        >
-                          <div className="flex flex-col text-left truncate">
-                            <span className="text-[10px] font-black uppercase truncate text-emerald-400">
-                              {file.name}
-                            </span>
-                            <span className="text-[8px] text-slate-500 uppercase tracking-widest">
-                              {(file.size / 1024 / 1024).toFixed(2)} MB
-                            </span>
-                          </div>
+      <FeedbackModal feedback={feedback} onClose={() => setFeedback(null)} />
 
-                          <button
-                            onClick={(e) => {
-                              e.preventDefault();
-                              removeFile(index);
-                            }}
-                            className="w-6 h-6 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center font-bold shrink-0"
-                          >
-                            &times;
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
+      <MassEmailModal
+        isOpen={showMassEmailModal}
+        onClose={() => {
+          setShowMassEmailModal(false);
+          setSingleEmailTarget(null);
+        }}
+        onBackToAdmin={() => setShowLogModal(true)}
+        singleEmailTarget={singleEmailTarget}
+        targetCount={membriTarget.length}
+        filters={filters}
+        setFilters={setFilters}
+        emailForm={emailForm}
+        setEmailForm={setEmailForm}
+        selectedFiles={selectedFiles}
+        onFileChange={handleFileChange}
+        onRemoveFile={removeFile}
+        onSend={handleStartMassSending}
+      />
 
-              <div className="grid grid-cols-2 gap-3 pt-4">
-                <button
-                  onClick={() => {
-                    setShowMassEmailModal(false);
-                    if (!singleEmailTarget) setShowLogModal(true);
-                    setSingleEmailTarget(null);
-                  }}
-                  className="bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5"
-                >
-                  Annulla
-                </button>
-                <button
-                  onClick={handleStartMassSending}
-                  className="bg-blue-600 py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest"
-                >
-                  Invia
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <QrScannerModal
+        isOpen={scanning}
+        manualInput={manualInput}
+        setManualInput={setManualInput}
+        manualCode={manualCode}
+        setManualCode={setManualCode}
+        onClose={() => setScanning(false)}
+        onScanSuccess={handleScanSuccess}
+      />
 
-      {scanning && (
-        <div className="fixed inset-0 bg-[#0f172a] z-[200] flex flex-col items-center">
-          <div className="p-6 w-full flex justify-between items-center bg-slate-900/80 text-white border-b border-white/5">
-            <span className="font-black text-blue-500 text-[10px] uppercase tracking-widest">
-              {manualInput ? "Inserimento Manuale" : "Scanner Attivo"}
-            </span>
-            <button
-              onClick={() => {
-                setScanning(false);
-                setManualInput(false);
-              }}
-              className="bg-white/10 w-10 h-10 rounded-full text-2xl"
-            >
-              &times;
-            </button>
-          </div>
-          <div className="w-full grow flex flex-col items-center justify-center p-6">
-            {!manualInput ? (
-              <div className="w-full flex flex-col items-center">
-                <div
-                  id="reader"
-                  className="w-full max-w-sm rounded-3xl overflow-hidden border border-white/10 shadow-2xl"
-                ></div>
-                <button
-                  onClick={() => setManualInput(true)}
-                  className="mt-10 bg-white/5 border border-white/10 px-6 py-3 rounded-2xl text-blue-400 text-[10px] font-black uppercase"
-                >
-                  Codice Manuale
-                </button>
-              </div>
-            ) : (
-              <div className="glass w-full max-w-sm p-10 rounded-[3rem] border border-white/10 text-center space-y-6 shadow-2xl">
-                <input
-                  type="text"
-                  autoFocus
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                  className="w-full bg-slate-800/50 border border-slate-700 rounded-2xl px-4 py-5 text-white text-center font-black tracking-[0.4em] outline-none"
-                />
-                <button
-                  onClick={() => {
-                    handleScanSuccess(manualCode);
-                    setManualCode("");
-                    setManualInput(false);
-                  }}
-                  className="w-full bg-blue-600 py-4 rounded-2xl font-black text-white uppercase tracking-widest"
-                >
-                  Conferma
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      <AlertModal alert={modalAlert} onClose={() => setModalAlert(null)} />
 
-      {modalAlert && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-6">
-          <div
-            className="absolute inset-0 bg-slate-950/90 backdrop-blur-xl"
-            onClick={() => setModalAlert(null)}
-          ></div>
-          <div className="relative glass bg-slate-900 border border-red-500/50 w-full max-w-sm rounded-[3rem] p-8 text-center shadow-2xl">
-            <div className="text-6xl mb-4">{modalAlert.icon}</div>
-            <h2 className="text-white font-black text-xl mb-3">
-              {modalAlert.title}
-            </h2>
-            <p className="text-slate-400 text-sm mb-8">{modalAlert.message}</p>
-            <button
-              onClick={() => setModalAlert(null)}
-              className="w-full bg-blue-600 py-4 rounded-2xl font-black text-white uppercase tracking-widest"
-            >
-              Ho capito
-            </button>
-          </div>
-        </div>
-      )}
+      <ConfirmActionModal
+        action={confirmAction}
+        onClose={() => setConfirmAction(null)}
+      />
 
-      {confirmAction && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-6">
-          <div
-            className="absolute inset-0 bg-slate-950/80 backdrop-blur-md"
-            onClick={() => setConfirmAction(null)}
-          ></div>
-
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-xs rounded-[3rem] p-8 text-center shadow-2xl overflow-hidden">
-            <div className="text-5xl mb-4 relative">{confirmAction.icon}</div>
-
-            <h3 className="text-white font-black text-xl uppercase tracking-tighter mb-2">
-              {confirmAction.title}
-            </h3>
-
-            <p className="text-slate-400 text-xs leading-relaxed mb-8">
-              {confirmAction.message}
-            </p>
-
-            <div className="flex flex-col gap-3">
-              <button
-                onClick={confirmAction.onConfirm}
-                className={`w-full py-4 rounded-2xl font-black text-white uppercase text-[10px] tracking-[0.2em] shadow-lg ${
-                  confirmAction.color === "blue"
-                    ? "bg-blue-600"
-                    : "bg-purple-600"
-                }`}
-              >
-                Conferma Operazione
-              </button>
-
-              <button
-                onClick={() => setConfirmAction(null)}
-                className="w-full bg-white/5 py-4 rounded-2xl font-black text-slate-500 uppercase text-[10px] tracking-widest border border-white/5"
-              >
-                Annulla
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showProfiloModal && user && (
-        <div className="fixed inset-0 z-[2500] flex items-center justify-center p-6">
-          <div
-            className="absolute inset-0 bg-slate-950/85 backdrop-blur-md"
-            onClick={() => setShowProfiloModal(false)}
-          />
-          <div className="relative glass bg-[#1e293b] border border-white/10 w-full max-w-md rounded-[2.5rem] p-6 space-y-3 shadow-2xl max-h-[85vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b border-white/10 pb-3">
-              <h2 className="text-white font-black uppercase text-sm tracking-widest">
-                Il Mio Profilo
-              </h2>
-              <button
-                onClick={() => setShowProfiloModal(false)}
-                className="text-slate-400 hover:text-white text-2xl leading-none"
-              >
-                &times;
-              </button>
-            </div>
-            {[
-              ["Nome", user.nome],
-              ["Cognome", user.cognome],
-              ["Email", user.email],
-              ["Telefono", user.telefono],
-              ["Codice Fiscale", user.codice_fiscale],
-              ["Ruolo", user.tipologia_socio],
-              ["Stato", user.stato],
-            ].map(([label, val]) => (
-              <div
-                key={label}
-                className="flex justify-between bg-white/5 px-4 py-3 rounded-2xl text-xs border border-white/5"
-              >
-                <span className="text-slate-400 uppercase font-bold text-[10px]">
-                  {label}
-                </span>
-                <span className="text-white font-semibold">{val || "-"}</span>
-              </div>
-            ))}
-            <button
-              onClick={() => setShowProfiloModal(false)}
-              className="w-full bg-blue-600 py-3.5 rounded-2xl font-black text-white uppercase text-[10px] tracking-widest mt-2"
-            >
-              Chiudi
-            </button>
-          </div>
-        </div>
-      )}
+      <ProfiloModal
+        isOpen={showProfiloModal}
+        user={user}
+        onClose={() => setShowProfiloModal(false)}
+      />
     </Layout>
   );
 }

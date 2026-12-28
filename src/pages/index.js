@@ -189,10 +189,10 @@ export default function Login() {
     }
   };
 
-  if (isChecking) return <div className="min-h-screen bg-[#0f172a]" />;
+  if (isChecking) return <div className="min-h-screen bg-unisp-bg" />;
 
   return (
-    <div className="fixed inset-0 bg-[#0f172a] z-[1000] flex items-center justify-center p-5">
+    <div className="fixed inset-0 bg-unisp-bg z-1000 flex items-center justify-center p-5">
       <div
         className={`glass w-full max-w-sm p-8 rounded-[2.5rem] space-y-6 text-center shadow-2xl transition-all duration-300 ${isShaking ? "animate-shake" : ""}`}
       >

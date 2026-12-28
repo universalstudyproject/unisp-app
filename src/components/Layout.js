@@ -35,12 +35,14 @@ export default function Layout({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  // Controlla la presenza dell'utente locale prima di consentire l'accesso alle rotte protette
   useEffect(() => {
     const storedUser = localStorage.getItem("unisp_user");
     if (router.pathname !== "/" && !storedUser) {
       router.replace("/");
     }
-  }, [router.pathname]);
+  }, [router, router.pathname]);
+
 
   if (router.pathname === "/") {
     return <main>{children}</main>;
@@ -51,8 +53,8 @@ export default function Layout({
   const isStaff = isAdmin || user?.tipologia_socio?.toUpperCase() === "STAFF";
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-100 font-inter">
-      <header className="p-6 flex justify-between items-center border-b border-white/5 bg-[#0f172a]/80 backdrop-blur-md sticky top-0 z-[100]">
+    <div className="min-h-screen bg-unisp-bg text-slate-100 font-inter">
+      <header className="p-6 flex justify-between items-center border-b border-white/5 bg-unisp-bg/80 backdrop-blur-md sticky top-0 z-100">
         <h1 className="text-lg font-black tracking-tighter text-white italic relative z-10">
           UNISP{" "}
           <span className="text-blue-500 font-light not-italic text-sm tracking-normal">
@@ -62,16 +64,16 @@ export default function Layout({
 
         {menuOpen && (
           <div
-            className="fixed inset-0 w-screen h-screen bg-slate-950/60 backdrop-blur-md z-[150] animate-in fade-in duration-300"
+            className="fixed inset-0 w-screen h-screen bg-slate-950/60 backdrop-blur-md z-150 animate-in fade-in duration-300"
             style={{ top: 0, left: 0 }}
             onClick={() => setMenuOpen(false)}
           />
         )}
 
-        <div className="relative z-[200]" ref={menuRef}>
+        <div className="relative z-200" ref={menuRef}>
           <button
             onClick={() => setMenuOpen(!menuOpen)}
-            className={`flex items-center gap-2 text-[10px] font-black border border-white/10 px-4 py-2.5 rounded-xl uppercase tracking-widest transition-colors relative z-[200] ${menuOpen ? "bg-white/10 text-white shadow-lg shadow-white/5" : "text-slate-300 hover:bg-white/5"}`}
+            className={`flex items-center gap-2 text-[10px] font-black border border-white/10 px-4 py-2.5 rounded-xl uppercase tracking-widest transition-colors relative z-200 ${menuOpen ? "bg-white/10 text-white shadow-lg shadow-white/5" : "text-slate-300 hover:bg-white/5"}`}
           >
             <div className="w-5 h-5 bg-blue-500/20 text-blue-400 rounded-full flex items-center justify-center">
               <svg
@@ -105,7 +107,7 @@ export default function Layout({
           </button>
 
           {menuOpen && (
-            <div className="absolute right-0 mt-3 w-45 bg-[#0f172a] border border-slate-700 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200 z-[200]">
+            <div className="absolute right-0 mt-3 w-45 bg-unisp-bg border border-slate-700 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200 z-200">
               {" "}
               <div className="p-2 flex flex-col gap-1">
                 {/* NOUVEAU BOUTON : MEMBRI (Uniquement pour le Staff/Admin) */}

@@ -172,7 +172,7 @@ export default function Registrazione() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-5 py-10">
+    <div className="min-h-screen bg-unisp-bg flex items-center justify-center p-5 py-10">
       <div className="glass w-full max-w-lg p-8 rounded-[2.5rem] space-y-6 shadow-2xl border border-white/10">
         <div className="text-center space-y-2">
           <h1 className="text-2xl font-black italic text-white uppercase tracking-tighter">

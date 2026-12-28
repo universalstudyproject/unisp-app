@@ -27,7 +27,7 @@ export default function AdminView({
     <div className="space-y-6 relative">
       {/* NOTIFICA TOAST CUSTOM */}
       {notification && (
-        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[1000] w-[90%] max-w-sm animate-in slide-in-from-top-4 duration-500">
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-1000 w-[90%] max-w-sm animate-in slide-in-from-top-4 duration-500">
           <div
             className={`glass p-4 rounded-3xl border ${notification.type === "success" ? "border-emerald-500/30 bg-emerald-500/10" : "border-red-500/30 bg-red-500/10"} backdrop-blur-2xl shadow-2xl flex items-center gap-4`}
           >
@@ -147,7 +147,7 @@ export default function AdminView({
               ></div>
 
               {/* Contenitore del menu (Z-index altissimo, sfondo solido come layout) */}
-              <div className="absolute right-0 mt-3 w-44 bg-[#0f172a] border border-slate-700 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200 z-[200]">
+              <div className="absolute right-0 mt-3 w-44 bg-unisp-bg border border-slate-700 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200 z-[200]">
                 <div className="p-2 flex flex-col gap-1">
                   {[
                     { val: "ALL", label: "Tutti" },

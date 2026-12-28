@@ -1,5 +1,19 @@
 import { supabase } from "@/lib/supabase";
 
+// Verifica se mancano almeno 3 ore all'inizio dell'attività (data_attivita + ora_attivita)
+export function isOltreScadenzaDelega(attivita) {
+  if (!attivita?.data_attivita || !attivita?.ora_attivita) return false;
+
+  const oraPulita = String(attivita.ora_attivita).slice(0, 8); // "HH:MM:SS"
+  const inizioAttivita = new Date(`${attivita.data_attivita}T${oraPulita}`);
+
+  if (Number.isNaN(inizioAttivita.getTime())) return false;
+
+  const limiteMs = inizioAttivita.getTime() - 3 * 60 * 60 * 1000;
+  return Date.now() >= limiteMs;
+}
+
+
 // Verifica se il socio presente ha una delega ATTIVA da ritirare per conto di un assente
 export async function applicaDelegaAlCheckIn({
   attivitaId,

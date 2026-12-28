@@ -32,7 +32,10 @@ export default function StatsView({
   currentUser,
 }) {
   // Normalizza l'array passaggi per evitare errori se è null o undefined
-  const safePassaggi = Array.isArray(passaggi) ? passaggi : [];
+  const safePassaggi = useMemo(
+    () => (Array.isArray(passaggi) ? passaggi : []),
+    [passaggi],
+  );
 
   // --- 1. TREND PRESENZE (Area Chart) ---
   const dataAffluenza = useMemo(() => {
@@ -243,11 +246,11 @@ export default function StatsView({
         return { ...m, assenze, perc };
       });
 
-    // 3. Ne garder que ceux qui ont au moins 1 absence et trier du pire au meilleur
+    // 3. Ne garder que ceux qui ont au moins 7 absences et trier du pire au meilleur
     return stats
       .filter((m) => m.assenze >= 7)
       .sort((a, b) => b.assenze - a.assenze);
-  }, [membres, passaggi]);
+  }, [membres, safePassaggi]);
 
   return (
     <div className="space-y-10 pb-40 animate-in fade-in duration-700">
@@ -297,7 +300,7 @@ export default function StatsView({
           </div>
         ))}
       </div>
-      
+
       {/* 1. AREA CHART - TREND PRESENZE */}
       {/* Imposta un'altezza esplicita e min-w-0 per evitare width(-1)/height(-1) in Recharts */}
       <section className="glass p-6 rounded-[2.5rem] border border-white/10 bg-slate-900/40 shadow-2xl min-w-0">
