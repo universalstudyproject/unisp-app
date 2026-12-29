@@ -33,10 +33,7 @@ import DistribuzioneView from "@/components/dashboard/DistribuzioneView";
 import { processQrCheckIn } from "@/lib/dashboardScanner";
 
 // Importa le funzioni esportate dai moduli helper di dashboard
-import {
-  generateAllCardsBatch,
-  generateSingleCard,
-} from "@/lib/dashboardCards";
+import { generateSingleCard, generaTutteLeTessere } from "@/lib/dashboardCards";
 import {
   authorizeVolontaireAction,
   resendSingleQrEmail,
@@ -138,6 +135,57 @@ export default function Dashboard() {
       note: "",
     }),
   );
+
+  // Avvia la generazione massiva a lotti con feedback live, log e refresh membri
+  const handleGenerateCardsBatch = async () => {
+    if (isProcessing) return;
+
+    setIsProcessing(true);
+    setFeedback({
+      type: "loading",
+      message: "Avvio generazione tessere a lotti...",
+    });
+
+    try {
+      const { totalGenerated, failedCount } = await generaTutteLeTessere(
+        ({ generated, remaining, failedCount: currentFailed }) => {
+          setFeedback({
+            type: "loading",
+            message: `Generate ${generated} tessere · Rimanenti: ${remaining}${
+              currentFailed > 0 ? ` · Errori: ${currentFailed}` : ""
+            }`,
+          });
+        },
+      );
+
+      await createLog(
+        "GENERATE_CARDS_BATCH",
+        `Generazione a lotti completata: ${totalGenerated} tessere generate, ${failedCount} errori.`,
+      );
+
+      await fetchMembres();
+
+      setFeedback({
+        type: failedCount > 0 ? "error" : "success",
+        name: failedCount > 0 ? "COMPLETATO CON AVVISI" : "PROCESSO COMPLETATO",
+        message: `Generate ${totalGenerated} tessere${
+          failedCount > 0 ? ` (${failedCount} errori residui)` : ""
+        }.`,
+        bgColor: failedCount > 0 ? "bg-amber-600" : "bg-emerald-600",
+      });
+    } catch (err) {
+      console.error("Errore generazione tessere a lotti:", err);
+      setFeedback({
+        type: "error",
+        name: "ERRORE GENERAZIONE",
+        message:
+          err?.message || "Impossibile completare la generazione a lotti.",
+        bgColor: "bg-red-600",
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
   const handleChiudiAttivita = async (id, tipo) => {
     setConfirmAction({
@@ -633,18 +681,6 @@ export default function Dashboard() {
     });
   };
 
-  /*suite*/
-
-  // Delega generazione tessere ed export log ai moduli dedicati
-  const generateAllCards = () =>
-    generateAllCardsBatch({
-      membres,
-      onFeedback: setFeedback,
-      onProcessing: setIsProcessing,
-      createLog,
-      fetchMembres,
-    });
-
   const handleSingleCardGeneration = (member) =>
     generateSingleCard({
       member,
@@ -791,34 +827,62 @@ export default function Dashboard() {
   }, [scanning, manualInput, handleScanSuccess]);
 
   useEffect(() => {
+    let isMounted = true;
     setMounted(true);
-    const storedUser = localStorage.getItem("unisp_user");
-    if (!storedUser) {
-      router.replace("/");
-      return;
+
+    // Legge l'eventuale cache solo per un primo rendering non autorizzante
+    let cachedUser = null;
+    try {
+      const storedUser = localStorage.getItem("unisp_user");
+      if (storedUser) cachedUser = JSON.parse(storedUser);
+    } catch (err) {
+      console.error("Errore parsing unisp_user:", err);
+      localStorage.removeItem("unisp_user");
     }
 
+    const clearAndRedirect = async () => {
+      localStorage.removeItem("unisp_user");
+      localStorage.removeItem("unisp_active_tab");
+      await supabase.auth.signOut().catch(() => {});
+      if (isMounted) {
+        setUser(null);
+        router.replace("/");
+      }
+    };
+
     const initDashboard = async () => {
-      const parsed = JSON.parse(storedUser);
-      setUser(parsed);
+      // Verifica sempre la sessione Supabase Auth prima di caricare i dati
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
 
-      // Ricarica sempre i dati aggiornati del membro dal database per sincronizzare ruolo e stato
-      let currentUser = parsed;
-      if (parsed?.id) {
-        const { data: freshUser, error: freshErr } = await supabase
-          .from("membres")
-          .select("*")
-          .eq("id", parsed.id)
-          .maybeSingle();
-
-        if (!freshErr && freshUser) {
-          currentUser = freshUser;
-          setUser(freshUser);
-          localStorage.setItem("unisp_user", JSON.stringify(freshUser));
-        }
+      if (sessionError || !session?.user) {
+        await clearAndRedirect();
+        return;
       }
 
-      const ruolo = currentUser?.tipologia_socio?.toUpperCase();
+      if (cachedUser && isMounted) {
+        setUser(cachedUser);
+      }
+
+      // Recupera il profilo fresco tramite auth_user_id (fonte di verità)
+      const { data: freshUser, error: freshErr } = await supabase
+        .from("membres")
+        .select("*")
+        .eq("auth_user_id", session.user.id)
+        .maybeSingle();
+
+      if (freshErr || !freshUser || freshUser.stato !== "ATTIVO") {
+        await clearAndRedirect();
+        return;
+      }
+
+      if (!isMounted) return;
+      setUser(freshUser);
+      localStorage.setItem("unisp_user", JSON.stringify(freshUser));
+
+      const ruolo = freshUser?.tipologia_socio?.toUpperCase();
 
       if (["STAFF", "ADMIN", "VOLONTARIO"].includes(ruolo)) {
         fetchPrenotazioniOggi();
@@ -830,7 +894,9 @@ export default function Dashboard() {
         supabase
           .from("alimenti")
           .select("*")
-          .then(({ data }) => setAlimenti(data));
+          .then(({ data }) => {
+            if (isMounted && data) setAlimenti(data);
+          });
         // Sostituisce la query su passaggi con partecipazioni allineata alla FK membre_id
         supabase
           .from("partecipazioni")
@@ -838,6 +904,7 @@ export default function Dashboard() {
             "membre_id, checked_in_at, membres!partecipazioni_membre_id_fkey(nome, cognome)",
           )
           .then(({ data }) => {
+            if (!isMounted) return;
             setStoricoPassaggi(
               (data || []).map((p) => ({
                 ...p,
@@ -852,6 +919,21 @@ export default function Dashboard() {
     };
 
     initDashboard();
+
+    // Sincronizza l'uscita o il cambio sessione con il localStorage
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!isMounted) return;
+      if (event === "SIGNED_OUT" || !session?.user) {
+        clearAndRedirect();
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      subscription?.unsubscribe();
+    };
   }, [router, fetchMembres, fetchPrenotazioniOggi, loadDeleghe]);
 
   useEffect(() => {
@@ -1174,7 +1256,8 @@ export default function Dashboard() {
             ),
             color: "purple",
             onConfirm: () => {
-              generateAllCards();
+              // Avvia la generazione a lotti tramite /api/generate-cards
+              handleGenerateCardsBatch();
               setConfirmAction(null);
             },
           })

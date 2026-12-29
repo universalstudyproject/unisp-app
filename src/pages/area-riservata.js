@@ -11,6 +11,8 @@ import ProfiloCard from "@/components/area/ProfiloCard";
 import { isOltreScadenzaDelega } from "@/lib/deleghe";
 // Importa l'hook che centralizza dati, statistiche, deleghe e azioni dell'area riservata
 import { useAreaRiservata } from "@/hooks/useAreaRiservata";
+import AnnunciCard from "@/components/area/AnnunciCard";
+import { useAnnunci } from "@/hooks/useAnnunci";
 
 export default function AreaRiservata() {
   const router = useRouter();
@@ -22,6 +24,7 @@ export default function AreaRiservata() {
   const {
     loading,
     profile,
+    profileVerified,
     partecipazioni,
     stats,
     error,
@@ -40,6 +43,18 @@ export default function AreaRiservata() {
     handleRifiutaDelega,
     handleLogout,
   } = useAreaRiservata(router);
+
+  const {
+    annunci,
+    loading: annunciLoading,
+    saving: annunciSaving,
+    error: annunciError,
+    success: annunciSuccess,
+    canManage: canManageAnnunci,
+    creaAnnuncio,
+    modificaAnnuncio,
+    eliminaAnnuncio,
+  } = useAnnunci(profileVerified ? profile : null);
 
   if (loading) {
     return (
@@ -100,6 +115,19 @@ export default function AreaRiservata() {
 
         {activeTab === "area" ? (
           <div className="space-y-6">
+            {/* Bacheca annunci filtrati per ruolo */}
+            <AnnunciCard
+              annunci={annunci}
+              loading={annunciLoading}
+              saving={annunciSaving}
+              error={annunciError}
+              success={annunciSuccess}
+              canManage={profileVerified && canManageAnnunci}
+              onCrea={creaAnnuncio}
+              onModifica={modificaAnnuncio}
+              onElimina={eliminaAnnuncio}
+            />
+
             {/* Riepilogo sintetico dell'attività aperta in corso */}
             <div className="glass rounded-3xl border border-white/10 p-5 bg-slate-900/50">
               {attivitaCorrente ? (

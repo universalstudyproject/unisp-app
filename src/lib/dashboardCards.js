@@ -109,3 +109,55 @@ export async function generateSingleCard({
     onFeedback({ type: "error", message: "Errore: " + err.message });
   }
 }
+
+// Esegue la generazione delle tessere a lotti di 15 per evitare timeout serverless
+export async function generaTutteLeTessere(onProgress) {
+  let totalGenerated = 0;
+  let failedIds = [];
+  let done = false;
+
+  while (!done) {
+    const res = await fetch("/api/generate-cards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ limit: 15 }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || "Errore durante la generazione a lotti.");
+    }
+
+    totalGenerated += data.count || 0;
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      failedIds.push(...data.errors.map((e) => e.id));
+    }
+
+    if (onProgress) {
+      onProgress({
+        generated: totalGenerated,
+        remaining: data.remaining ?? 0,
+        failedCount: failedIds.length,
+      });
+    }
+
+    done = Boolean(data.done) || (data.count === 0 && data.remaining === 0);
+  }
+
+  // Retry automatico solo sui membri falliti durante il ciclo
+  if (failedIds.length > 0) {
+    const uniqueFailedIds = [...new Set(failedIds)];
+    await fetch("/api/generate-cards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        limit: uniqueFailedIds.length,
+        memberIds: uniqueFailedIds,
+      }),
+    });
+  }
+
+  return { totalGenerated, failedCount: failedIds.length };
+}
+
+
