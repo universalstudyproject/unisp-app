@@ -1,4 +1,23 @@
 import nodemailer from "nodemailer";
+import { createClient } from "@supabase/supabase-js";
+
+// Client Supabase lato server per leggere la configurazione e registrare i log
+const supabaseAdmin =
+  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL,
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+      )
+    : null;
+
+async function writeLog(entry) {
+  if (!supabaseAdmin) return;
+  try {
+    await supabaseAdmin.from("logs").insert([entry]);
+  } catch (err) {
+    console.error("Errore salvataggio log notify-entry:", err);
+  }
+}
 
 export default async function handler(req, res) {
   // Restituisce una risposta JSON coerente con le altre route API
@@ -7,11 +26,44 @@ export default async function handler(req, res) {
   }
 
   // Estrae i campi inviati dopo la registrazione in partecipazioni (supporta eventuale delega)
-  const { email, nome, numero_giornaliero, delegante_nome } = req.body || {};
+  const {
+    email,
+    nome,
+    numero_giornaliero,
+    delegante_nome,
+    membreId,
+    attivitaId,
+    operatorId,
+    operatorName,
+  } = req.body || {};
 
   if (!email) {
     return res.status(400).json({ error: "Email mancante" });
   }
+
+  // Verifica configurazione server Supabase
+  if (!supabaseAdmin) {
+    return res
+      .status(500)
+      .json({ error: "Configurazione Supabase server mancante" });
+  }
+
+  // Recupera i dati dell'associazione direttamente dal database
+  const { data: config, error: configError } = await supabaseAdmin
+    .from("associazione_config")
+    .select("nome_associazione")
+    .limit(1)
+    .maybeSingle();
+
+  if (configError || !config) {
+    return res.status(500).json({
+      error:
+        configError?.message ||
+        "Configurazione associazione non trovata nel database",
+    });
+  }
+
+  const nomeAssociazione = config.nome_associazione;
 
   const now = new Date();
   const options = {
@@ -51,7 +103,7 @@ export default async function handler(req, res) {
 
   try {
     await transporter.sendMail({
-      from: `"UNISP Accesso" <${process.env.EMAIL_USER}>`,
+      from: `"${nomeAssociazione} Accesso" <${process.env.EMAIL_USER}>`,
       to: email,
       subject: `${design.icona} N° ${numero_giornaliero} - ${design.nome.toUpperCase()}`,
       html: `
@@ -87,13 +139,43 @@ export default async function handler(req, res) {
             
           </div>
           <p style="font-size: 11px; color: #94a3b8; margin-top: 25px; text-transform: uppercase;">
-            &copy; UNISP SYSTEM
+            &copy; ${nomeAssociazione}
           </p>
         </div>
       `,
     });
+
+    let targetId = membreId || null;
+    if (!targetId) {
+      const { data: membre } = await supabaseAdmin
+        .from("membres")
+        .select("id")
+        .ilike("email", email.trim().toLowerCase())
+        .maybeSingle();
+      targetId = membre?.id || null;
+    }
+
+    await writeLog({
+      operator_id: operatorId || null,
+      target_id: targetId,
+      attivita_id: attivitaId || null,
+      operator_name: operatorName || "SYSTEM",
+      target_name: nome || email,
+      action: "EMAIL_ENTRY_SENT",
+      details: `Notifica ingresso inviata a ${email} (turno N° ${numero_giornaliero ?? "—"}${delegante_nome ? `, delega: ${delegante_nome}` : ""})`,
+    });
+
     res.status(200).json({ success: true });
   } catch (error) {
+    await writeLog({
+      operator_id: operatorId || null,
+      target_id: membreId || null,
+      attivita_id: attivitaId || null,
+      operator_name: operatorName || "SYSTEM",
+      target_name: nome || email || null,
+      action: "EMAIL_ENTRY_FAILED",
+      details: `Errore notifica ingresso per ${email || "n/d"}: ${error.message}`,
+    });
     res.status(500).json({ error: error.message });
   }
 }

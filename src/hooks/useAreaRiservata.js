@@ -5,6 +5,8 @@ import {
   isOltreScadenzaDelega,
 } from "@/lib/deleghe";
 import { supabase } from "@/lib/supabase";
+import { formatSupabaseError } from "@/lib/supabaseErrors";
+import { fetchAssociazioneConfig } from "@/lib/associazioneConfig";
 
 // Hook personalizzato per gestire profilo, statistiche personali, storico partecipazioni e deleghe dell'area riservata
 export function useAreaRiservata(router) {
@@ -26,6 +28,9 @@ export function useAreaRiservata(router) {
 
   // Stati per la gestione delle deleghe (UNISP)
   const [delegazioneCorrente, setDelegazioneCorrente] = useState(null);
+  // Configurazione caricata esclusivamente dal database (nessun valore predefinito nel codice)
+  const [config, setConfig] = useState(null);
+
   const [delegheRicevute, setDelegheRicevute] = useState([]);
   const [hasDelegaComeDelegato, setHasDelegaComeDelegato] = useState(false);
   const [sociAttivi, setSociAttivi] = useState([]);
@@ -195,6 +200,23 @@ export function useAreaRiservata(router) {
 
         if (!isMounted) return;
         setProfile(memberProfile);
+
+        // Carica la configurazione dell'associazione direttamente dal database
+        try {
+          const loadedConfig = await fetchAssociazioneConfig();
+          if (isMounted) {
+            setConfig(loadedConfig);
+          }
+        } catch (cfgErr) {
+          console.error(
+            "Errore caricamento configurazione associazione:",
+            cfgErr,
+          );
+          if (isMounted) {
+            setConfig(null);
+          }
+        }
+
         setProfileVerified(true);
         localStorage.setItem("unisp_user", JSON.stringify(memberProfile));
 
@@ -318,10 +340,16 @@ export function useAreaRiservata(router) {
     setDelegaError("");
     setDelegaSuccess("");
 
-    // Blocca la creazione della delega a meno di 3 ore dall'inizio dell'attività
+    const oreAnticipo = Number.isFinite(Number(config?.ore_anticipo_delega))
+      ? Number(config.ore_anticipo_delega)
+      : null;
+
+    // Blocca la creazione della delega oltre la soglia configurata prima dell'inizio attività
     if (isOltreScadenzaDelega(attivitaCorrente)) {
       setDelegaError(
-        "Non è più possibile creare una delega: mancano meno di 3 ore all'inizio dell'attività.",
+        oreAnticipo
+          ? `Non è più possibile creare una delega: mancano meno di ${oreAnticipo} ore all'inizio dell'attività.`
+          : "Non è più possibile creare una delega: termine di anticipo scaduto.",
       );
       return;
     }
@@ -396,6 +424,41 @@ export function useAreaRiservata(router) {
         return;
       }
 
+      // 3b. Controllo limite annuale deleghe create dal socio (esclude RIFIUTATA e REVOCATA)
+      if (!Number.isFinite(Number(config?.max_deleghe_per_anno))) {
+        setDelegaError(
+          "Impossibile verificare il limite annuale: configurazione non disponibile nel database.",
+        );
+        setDelegaLoading(false);
+        return;
+      }
+
+      const maxDeleghePerAnno = Number(config.max_deleghe_per_anno);
+      const annoCorrente = new Date().getFullYear();
+      const inizioAnnoIso = `${annoCorrente}-01-01T00:00:00.000Z`;
+      const fineAnnoIso = `${annoCorrente}-12-31T23:59:59.999Z`;
+
+      const { count: delegheAnnoCount, error: annoErr } = await supabase
+        .from("deleghe")
+        .select("id", { count: "exact", head: true })
+        .eq("delegante_id", profile.id)
+        .in("stato", ["IN_ATTESA", "ATTIVA", "USATA"])
+        .gte("created_at", inizioAnnoIso)
+        .lte("created_at", fineAnnoIso);
+
+      if (annoErr) throw annoErr;
+
+      if (
+        maxDeleghePerAnno > 0 &&
+        (delegheAnnoCount || 0) >= maxDeleghePerAnno
+      ) {
+        setDelegaError(
+          `Hai raggiunto il limite massimo di ${maxDeleghePerAnno} deleghe per l'anno ${annoCorrente}.`,
+        );
+        setDelegaLoading(false);
+        return;
+      }
+
       // 4. Inserimento nuova delega con stato IN_ATTESA
       const dataAttivitaInCorso = attivitaCorrente?.data_attivita || null;
 
@@ -461,12 +524,34 @@ export function useAreaRiservata(router) {
     setDelegaError("");
     setDelegaSuccess("");
 
-    // Blocca l'accettazione della delega IN_ATTESA a meno di 3 ore dall'inizio dell'attività
+    const oreAnticipo = Number.isFinite(Number(config?.ore_anticipo_delega))
+      ? Number(config.ore_anticipo_delega)
+      : null;
+
+    // Blocca l'accettazione della delega IN_ATTESA oltre la soglia configurata
     if (isOltreScadenzaDelega(attivitaCorrente)) {
       setDelegaError(
-        "Non è più possibile accettare una delega: mancano meno di 3 ore all'inizio dell'attività.",
+        oreAnticipo
+          ? `Non è più possibile accettare una delega: mancano meno di ${oreAnticipo} ore all'inizio dell'attività.`
+          : "Non è più possibile accettare una delega: termine di anticipo scaduto.",
       );
       return;
+    }
+
+    const maxRicevute = Number(config?.max_deleghe_ricevute);
+    if (Number.isFinite(maxRicevute) && maxRicevute > 0) {
+      const { count: attiveRicevuteCount, error: ricErr } = await supabase
+        .from("deleghe")
+        .select("id", { count: "exact", head: true })
+        .eq("delegato_id", profile.id)
+        .eq("stato", "ATTIVA");
+
+      if (!ricErr && (attiveRicevuteCount || 0) >= maxRicevute) {
+        setDelegaError(
+          `Hai già raggiunto il limite massimo di ${maxRicevute} deleghe attive ricevute.`,
+        );
+        return;
+      }
     }
 
     setDelegaLoading(true);
@@ -522,6 +607,7 @@ export function useAreaRiservata(router) {
     profileVerified,
     partecipazioni,
     stats,
+    config,
     error,
     attivitaCorrente,
     delegazioneCorrente,

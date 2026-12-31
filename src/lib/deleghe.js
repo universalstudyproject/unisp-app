@@ -13,7 +13,6 @@ export function isOltreScadenzaDelega(attivita) {
   return Date.now() >= limiteMs;
 }
 
-
 // Verifica se il socio presente ha una delega ATTIVA da ritirare per conto di un assente
 export async function applicaDelegaAlCheckIn({
   attivitaId,
@@ -131,22 +130,56 @@ export async function fetchDelegheList() {
   return data || [];
 }
 
-// Revoca una delega ATTIVA lato staff/admin
-export async function revocaDelega(delegaId) {
-  const { error } = await supabase
+// Revoca una delega ATTIVA lato staff/admin o socio e registra l'evento nei log
+export async function revocaDelega(
+  delegaId,
+  operatorId = null,
+  operatorName = null,
+) {
+  const { data: updatedDelega, error } = await supabase
     .from("deleghe")
     .update({
       stato: "REVOCATA",
       updated_at: new Date().toISOString(),
     })
     .eq("id", delegaId)
-    .eq("stato", "ATTIVA");
+    .eq("stato", "ATTIVA")
+    .select(
+      `
+      id,
+      delegante_id,
+      delegato_id,
+      delegante:membres!deleghe_delegante_id_fkey (nome, cognome),
+      delegato:membres!deleghe_delegato_id_fkey (nome, cognome)
+    `,
+    )
+    .maybeSingle();
 
   if (error) throw error;
+
+  // Registra la revoca nei log senza bloccare il flusso in caso di errore secondario
+  try {
+    const targetName =
+      `${updatedDelega?.delegante?.nome || ""} ${updatedDelega?.delegante?.cognome || ""}`.trim() ||
+      null;
+
+    await supabase.from("logs").insert([
+      {
+        operator_id: operatorId || null,
+        target_id: updatedDelega?.delegante_id || null,
+        operator_name: operatorName || null,
+        target_name: targetName,
+        action: "DELEGA_REVOCATA",
+        details: `Delega revocata (delega_id=${delegaId}, delegato_id=${updatedDelega?.delegato_id || "n/d"})`,
+      },
+    ]);
+  } catch (logErr) {
+    console.error("Errore salvataggio log revocaDelega:", logErr);
+  }
 }
 
-// Accetta una delega IN_ATTESA lato delegato (membro B) con controllo anti-catena
-export async function accettaDelega(delegaId, delegatoId) {
+// Accetta una delega IN_ATTESA lato delegato (membro B) con controllo anti-catena e log
+export async function accettaDelega(delegaId, delegatoId, operatorName = null) {
   // Impedisce di accettare se il membro ha già delegato il proprio ritiro
   const { data: propriaDelega, error: propErr } = await supabase
     .from("deleghe")
@@ -162,7 +195,7 @@ export async function accettaDelega(delegaId, delegatoId) {
     );
   }
 
-  const { error } = await supabase
+  const { data: updatedDelega, error } = await supabase
     .from("deleghe")
     .update({
       stato: "ATTIVA",
@@ -170,7 +203,17 @@ export async function accettaDelega(delegaId, delegatoId) {
     })
     .eq("id", delegaId)
     .eq("delegato_id", delegatoId)
-    .eq("stato", "IN_ATTESA");
+    .eq("stato", "IN_ATTESA")
+    .select(
+      `
+      id,
+      delegante_id,
+      delegato_id,
+      delegante:membres!deleghe_delegante_id_fkey (nome, cognome),
+      delegato:membres!deleghe_delegato_id_fkey (nome, cognome)
+    `,
+    )
+    .maybeSingle();
 
   if (error) {
     if (error.message?.includes("DELEGA_CHAIN_FORBIDDEN")) {
@@ -180,11 +223,35 @@ export async function accettaDelega(delegaId, delegatoId) {
     }
     throw error;
   }
+
+  // Registra l'accettazione nei log
+  try {
+    const resolvedOperatorName =
+      operatorName ||
+      `${updatedDelega?.delegato?.nome || ""} ${updatedDelega?.delegato?.cognome || ""}`.trim() ||
+      null;
+    const targetName =
+      `${updatedDelega?.delegante?.nome || ""} ${updatedDelega?.delegante?.cognome || ""}`.trim() ||
+      null;
+
+    await supabase.from("logs").insert([
+      {
+        operator_id: delegatoId || null,
+        target_id: updatedDelega?.delegante_id || null,
+        operator_name: resolvedOperatorName,
+        target_name: targetName,
+        action: "DELEGA_ACCETTATA",
+        details: `Delega accettata dal delegato (delega_id=${delegaId}, delegante_id=${updatedDelega?.delegante_id || "n/d"})`,
+      },
+    ]);
+  } catch (logErr) {
+    console.error("Errore salvataggio log accettaDelega:", logErr);
+  }
 }
 
-// Rifiuta una delega IN_ATTESA lato delegato (membro B)
-export async function rifiutaDelega(delegaId, delegatoId) {
-  const { error } = await supabase
+// Rifiuta una delega IN_ATTESA lato delegato (membro B) e registra l'evento nei log
+export async function rifiutaDelega(delegaId, delegatoId, operatorName = null) {
+  const { data: updatedDelega, error } = await supabase
     .from("deleghe")
     .update({
       stato: "RIFIUTATA",
@@ -192,7 +259,41 @@ export async function rifiutaDelega(delegaId, delegatoId) {
     })
     .eq("id", delegaId)
     .eq("delegato_id", delegatoId)
-    .eq("stato", "IN_ATTESA");
+    .eq("stato", "IN_ATTESA")
+    .select(
+      `
+      id,
+      delegante_id,
+      delegato_id,
+      delegante:membres!deleghe_delegante_id_fkey (nome, cognome),
+      delegato:membres!deleghe_delegato_id_fkey (nome, cognome)
+    `,
+    )
+    .maybeSingle();
 
   if (error) throw error;
+
+  // Registra il rifiuto nei log
+  try {
+    const resolvedOperatorName =
+      operatorName ||
+      `${updatedDelega?.delegato?.nome || ""} ${updatedDelega?.delegato?.cognome || ""}`.trim() ||
+      null;
+    const targetName =
+      `${updatedDelega?.delegante?.nome || ""} ${updatedDelega?.delegante?.cognome || ""}`.trim() ||
+      null;
+
+    await supabase.from("logs").insert([
+      {
+        operator_id: delegatoId || null,
+        target_id: updatedDelega?.delegante_id || null,
+        operator_name: resolvedOperatorName,
+        target_name: targetName,
+        action: "DELEGA_RIFIUTATA",
+        details: `Delega rifiutata dal delegato (delega_id=${delegaId}, delegante_id=${updatedDelega?.delegante_id || "n/d"})`,
+      },
+    ]);
+  } catch (logErr) {
+    console.error("Errore salvataggio log rifiutaDelega:", logErr);
+  }
 }

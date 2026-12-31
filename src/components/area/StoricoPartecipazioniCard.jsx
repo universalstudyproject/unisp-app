@@ -1,12 +1,28 @@
 import React from "react";
 
 // Mostra lo storico delle partecipazioni registrate del socio
-export default function StoricoPartecipazioniCard({ partecipazioni = [] }) {
+export default function StoricoPartecipazioniCard({
+  partecipazioni = [],
+  assenzeAvviso,
+  assenzeSospensione,
+}) {
+  const hasAvviso = Number.isFinite(Number(assenzeAvviso));
+  const hasSospensione = Number.isFinite(Number(assenzeSospensione));
+
   return (
     <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-4">
-      <h2 className="text-xs font-black uppercase tracking-widest text-slate-300">
-        Storico Partecipazioni
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xs font-black uppercase tracking-widest text-slate-300">
+          Storico Partecipazioni
+        </h2>
+        {(hasAvviso || hasSospensione) && (
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+            {hasAvviso ? `Avviso: ${Number(assenzeAvviso)}` : ""}
+            {hasAvviso && hasSospensione ? " · " : ""}
+            {hasSospensione ? `Sospensione: ${Number(assenzeSospensione)}` : ""}
+          </span>
+        )}
+      </div>
 
       {partecipazioni.length === 0 ? (
         <p className="text-slate-500 text-xs text-center py-6">

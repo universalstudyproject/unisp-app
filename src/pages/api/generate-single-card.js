@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   if (req.method !== "POST")
     return res.status(405).json({ message: "Metodo non consentito" });
 
-  const { memberId } = req.body;
+  const { memberId, operatorId, operatorName } = req.body;
 
   try {
     // 1. Recupera i dati del membro dal DB
@@ -161,6 +161,7 @@ export default async function handler(req, res) {
       .eq("id", m.id);
 
     // 6. INVIO EMAIL CON NODEMAILER (Layout Designer)
+    let emailSent = false;
     try {
       console.log(`[MAIL] Invio a: ${m.email}...`);
 
@@ -276,15 +277,49 @@ export default async function handler(req, res) {
           },
         ],
       });
+      emailSent = true;
       console.log(`✅ Tessera inviata con successo a ${m.email}`);
     } catch (emailErr) {
       console.error(`❌ Errore nell'invio email:`, emailErr.message);
       // Non lanciamo l'errore per permettere la risposta successiva (il PDF è comunque pronto)
     }
 
+    // Registra la generazione (e l'esito dell'invio email) della tessera nei log
+    try {
+      const targetName = `${m.nome || ""} ${m.cognome || ""}`.trim() || m.email;
+      await supabase.from("logs").insert([
+        {
+          operator_id: operatorId || null,
+          target_id: m.id,
+          operator_name: operatorName || "SYSTEM",
+          target_name: targetName,
+          action: "CARD_SINGLE_GENERATED",
+          details: `Tessera PDF generata e caricata (${fileName}), email inviata: ${emailSent ? "sì" : "no"}`,
+        },
+      ]);
+    } catch (logErr) {
+      console.error("Errore salvataggio log generate-single-card:", logErr);
+    }
+
     return res.status(200).json({ success: true, url: publicUrl });
   } catch (err) {
     console.error("ERRORE API DETTAGLIATO:", err);
+    try {
+      await supabase.from("logs").insert([
+        {
+          operator_id: operatorId || null,
+          target_id: memberId || null,
+          operator_name: operatorName || "SYSTEM",
+          action: "CARD_SINGLE_FAILED",
+          details: `Errore generazione tessera per membro ${memberId || "n/d"}: ${err.message}`,
+        },
+      ]);
+    } catch (logErr) {
+      console.error(
+        "Errore salvataggio log errore generate-single-card:",
+        logErr,
+      );
+    }
     return res.status(500).json({ success: false, message: err.message });
   }
 }

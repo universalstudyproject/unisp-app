@@ -191,10 +191,10 @@ export default async function handler(req, res) {
         .json({ error: "Il numero di telefono è obbligatorio" });
     }
 
-    if (password.length < 6) {
+    if (password.length < 8) {
       return res
         .status(400)
-        .json({ error: "La password deve contenere almeno 6 caratteri" });
+        .json({ error: "La password deve contenere almeno 8 caratteri" });
     }
 
     if (!consenso_privacy) {

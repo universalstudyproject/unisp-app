@@ -7,9 +7,9 @@ import TesseraQrCard from "@/components/area/TesseraQrCard";
 import StoricoPartecipazioniCard from "@/components/area/StoricoPartecipazioniCard";
 import GestioneDelegaCard from "@/components/area/GestioneDelegaCard";
 import ProfiloCard from "@/components/area/ProfiloCard";
-// Importa il controllo della scadenza delle 3 ore prima dell'inizio attività
+// Importa il controllo della scadenza prima dell'inizio attività
 import { isOltreScadenzaDelega } from "@/lib/deleghe";
-// Importa l'hook che centralizza dati, statistiche, deleghe e azioni dell'area riservata
+// Importa l'hook che centralizza dati, statistiche, configurazione, deleghe e azioni
 import { useAreaRiservata } from "@/hooks/useAreaRiservata";
 import AnnunciCard from "@/components/area/AnnunciCard";
 import { useAnnunci } from "@/hooks/useAnnunci";
@@ -27,6 +27,7 @@ export default function AreaRiservata() {
     profileVerified,
     partecipazioni,
     stats,
+    config,
     error,
     attivitaCorrente,
     delegazioneCorrente,
@@ -78,9 +79,22 @@ export default function AreaRiservata() {
     ? isOltreScadenzaDelega(attivitaCorrente)
     : false;
 
+  const oreAnticipo = config?.ore_anticipo_delega;
+
   return (
     <Layout
       onLogoutClick={handleLogout}
+      onMembriClick={() => {
+        // Naviga direttamente alla gestione membri nella dashboard
+        if (typeof window !== "undefined") {
+          localStorage.setItem("unisp_active_tab", "membres");
+        }
+        router.push("/dashboard?tab=membres");
+      }}
+      onAdminClick={() => {
+        // Naviga direttamente al pannello admin nella dashboard
+        router.push("/dashboard?panel=admin");
+      }}
       onAreaClick={() => {
         setTabOverride("area");
         if (router.query?.tab) {
@@ -89,13 +103,8 @@ export default function AreaRiservata() {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }}
       onProfiloClick={() => {
-        setTabOverride("profilo");
-        if (router.query?.tab !== "profilo") {
-          router.replace("/area-riservata?tab=profilo", undefined, {
-            shallow: true,
-          });
-        }
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        // Naviga alla pagina dedicata del profilo
+        router.push("/profilo");
       }}
     >
       <div className="space-y-6 max-w-2xl mx-auto">
@@ -103,7 +112,12 @@ export default function AreaRiservata() {
           role={profile?.tipologia_socio}
           activeTab="area"
           isAreaActive={activeTab === "area"}
-          onLogoClick={() => router.push("/dashboard")}
+          onLogoClick={() => {
+            if (typeof window !== "undefined") {
+              localStorage.setItem("unisp_active_tab", "dashboard");
+            }
+            router.push("/dashboard");
+          }}
           onOpenArea={() => setTabOverride("area")}
         />
 
@@ -157,7 +171,11 @@ export default function AreaRiservata() {
                         : "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
                     }`}
                   >
-                    {oltreScadenza ? "Deleghe chiuse (< 3h)" : "Deleghe aperte"}
+                    {oltreScadenza
+                      ? oreAnticipo
+                        ? `Deleghe chiuse (< ${oreAnticipo}h)`
+                        : "Deleghe chiuse"
+                      : "Deleghe aperte"}
                   </span>
                 </div>
               ) : (
@@ -222,6 +240,7 @@ export default function AreaRiservata() {
               delegaLoading={delegaLoading}
               onCreaDelega={handleCreaDelega}
               onRevocaDelega={handleRevocaDelega}
+              maxDeleghePerAnno={config?.max_deleghe_per_anno}
             />
 
             {/* DELEGHE RICEVUTE DA ACCETTARE / RIFIUTARE */}
@@ -230,6 +249,7 @@ export default function AreaRiservata() {
               delegaLoading={delegaLoading}
               onAccetta={handleAccettaDelega}
               onRifiuta={handleRifiutaDelega}
+              maxDelegheRicevute={config?.max_deleghe_ricevute}
             />
           </div>
         ) : (

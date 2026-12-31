@@ -7,6 +7,7 @@ export default function AdminPanelModal({
   onOpenMassEmail,
   onOpenAttivita,
   onOpenLogsExport,
+  onOpenConfig,
   onRequestGenerateCards,
 }) {
   if (!isOpen) return null;
@@ -91,6 +92,19 @@ export default function AdminPanelModal({
           >
             Gestione Logs
           </button>
+
+          {typeof onOpenConfig === "function" && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenConfig();
+              }}
+              className="w-full bg-indigo-500/10 border border-indigo-500/30 py-4 rounded-2xl font-black text-indigo-400 uppercase text-[10px] tracking-widest active:scale-95 transition-all flex items-center justify-center gap-3"
+            >
+              Configurazione Associazione
+            </button>
+          )}
 
           <button
             type="button"

@@ -1,7 +1,7 @@
 import React from "react";
 
 // Mostra i dati anagrafici, accademici e i documenti caricati del socio
-export default function ProfiloCard({ profile }) {
+export default function ProfiloCard({ profile, associazioneConfig }) {
   if (!profile) return null;
 
   const campiProfilo = [
@@ -20,6 +20,10 @@ export default function ProfiloCard({ profile }) {
         ]
       : []),
   ];
+
+  const nomeAssociazione = associazioneConfig?.nome_associazione;
+  const emailSupporto = associazioneConfig?.email_supporto;
+  const citta = associazioneConfig?.citta;
 
   return (
     <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-8 space-y-4 shadow-2xl">
@@ -61,6 +65,23 @@ export default function ProfiloCard({ profile }) {
           </a>
         )}
       </div>
+
+      {(nomeAssociazione || emailSupporto || citta) && (
+        <div className="pt-3 border-t border-white/10 text-[11px] text-slate-400">
+          {nomeAssociazione && (
+            <span className="font-semibold text-slate-300">
+              {nomeAssociazione}
+            </span>
+          )}
+          {citta && <span>{nomeAssociazione ? ` · ${citta}` : citta}</span>}
+          {emailSupporto && (
+            <span>
+              {(nomeAssociazione || citta) ? " · " : ""}
+              {emailSupporto}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

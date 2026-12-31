@@ -12,7 +12,10 @@ export default function GestioneDelegaCard({
   delegaLoading,
   onCreaDelega,
   onRevocaDelega,
+  maxDeleghePerAnno,
 }) {
+  const hasAnnualLimit = Number.isFinite(Number(maxDeleghePerAnno));
+
   return (
     <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-4">
       <div className="flex justify-between items-center">
@@ -103,6 +106,13 @@ export default function GestioneDelegaCard({
               "Nessuna attività APERTA al momento: la delega verrà salvata senza data specifica."
             )}
           </div>
+
+          {hasAnnualLimit && (
+            <p className="text-[11px] text-slate-400 text-center">
+              Limite annuale: fino a{" "}
+              <strong>{Number(maxDeleghePerAnno)}</strong> deleghe per anno.
+            </p>
+          )}
 
           <button
             type="submit"

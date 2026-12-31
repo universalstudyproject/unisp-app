@@ -1,4 +1,23 @@
 import nodemailer from "nodemailer";
+import { createClient } from "@supabase/supabase-js";
+
+// Client Supabase lato server per scrivere in public.logs bypassando RLS
+const supabaseAdmin =
+  process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL,
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+      )
+    : null;
+
+async function writeLog(entry) {
+  if (!supabaseAdmin) return;
+  try {
+    await supabaseAdmin.from("logs").insert([entry]);
+  } catch (err) {
+    console.error("Errore salvataggio log send-custom-email:", err);
+  }
+}
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -7,8 +26,18 @@ export default async function handler(req, res) {
 
   // 1. EXTRAIRE LES DONNÉES DU BODY
   // On ajoute 'allegatiUrls' pour gérer le multi-fichiers
-  const { email, nomeMembro, subject, message, allegatoUrl, allegatiUrls } =
-    req.body;
+  const {
+    email,
+    nomeMembro,
+    subject,
+    message,
+    allegatoUrl,
+    allegatiUrls,
+    membreId,
+    attivitaId,
+    operatorId,
+    operatorName,
+  } = req.body;
 
   if (!email || !subject || !message) {
     return res.status(400).json({ success: false, message: "Dati mancanti" });
@@ -93,9 +122,45 @@ export default async function handler(req, res) {
       attachments: attachments, // Nodemailer les envoie en tant que vraies pièces jointes
     });
 
+    // Recupera l'id del destinatario in membres se non fornito dal body
+    let targetId = membreId || null;
+    if (!targetId && supabaseAdmin) {
+      const { data: membre } = await supabaseAdmin
+        .from("membres")
+        .select("id")
+        .ilike("email", email.trim().toLowerCase())
+        .maybeSingle();
+      targetId = membre?.id || null;
+    }
+
+    const allegatiCount = Array.isArray(allegatiUrls)
+      ? allegatiUrls.length
+      : allegatoUrl
+        ? 1
+        : 0;
+
+    await writeLog({
+      operator_id: operatorId || null,
+      target_id: targetId,
+      attivita_id: attivitaId || null,
+      operator_name: operatorName || "SYSTEM",
+      target_name: nomeMembro || email,
+      action: "EMAIL_CUSTOM_SENT",
+      details: `Email inviata a ${email} (oggetto: "${subject}", allegati: ${allegatiCount})`,
+    });
+
     return res.status(200).json({ success: true, message: "Email inviata" });
   } catch (error) {
     console.error("Errore invio mail:", error);
+    await writeLog({
+      operator_id: operatorId || null,
+      target_id: membreId || null,
+      attivita_id: attivitaId || null,
+      operator_name: operatorName || "SYSTEM",
+      target_name: nomeMembro || email || null,
+      action: "EMAIL_CUSTOM_FAILED",
+      details: `Errore invio email a ${email || "n/d"}: ${error.message}`,
+    });
     return res.status(500).json({ success: false, message: error.message });
   }
 }

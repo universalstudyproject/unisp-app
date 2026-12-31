@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/router";
+import { useAdminPanel } from "@/context/AdminPanelContext";
 
 export default function Layout({
   children,
@@ -12,6 +13,7 @@ export default function Layout({
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
+  const adminPanel = useAdminPanel();
 
   const [user, setUser] = useState(() => {
     if (typeof window !== "undefined") {
@@ -42,7 +44,6 @@ export default function Layout({
       router.replace("/");
     }
   }, [router, router.pathname]);
-
 
   if (router.pathname === "/") {
     return <main>{children}</main>;
@@ -113,14 +114,15 @@ export default function Layout({
                 {/* NOUVEAU BOUTON : MEMBRI (Uniquement pour le Staff/Admin) */}
                 {isStaff && (
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpen(false);
                       if (onMembriClick) {
                         onMembriClick();
                       } else {
-                        // Reindirizza a /dashboard aprendo la scheda membri se il callback non è passato
+                        // Apri direttamente la scheda membri nella dashboard
                         localStorage.setItem("unisp_active_tab", "membres");
-                        router.push("/dashboard");
+                        router.push("/dashboard?tab=membres");
                       }
                     }}
                     className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400 hover:bg-blue-500/10 rounded-xl transition-colors flex items-center gap-3"
@@ -146,14 +148,16 @@ export default function Layout({
                 {/* BOUTON ADMIN */}
                 {isAdmin && (
                   <button
+                    type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      if (onAdminClick) {
+                      if (adminPanel?.openAdminPanel) {
+                        // Apre il modale sopra la pagina corrente senza passare da /dashboard
+                        adminPanel.openAdminPanel();
+                      } else if (onAdminClick) {
                         onAdminClick();
                       } else {
-                        // Reindirizza a /dashboard aprendo il pannello principale se il callback non è passato
-                        localStorage.setItem("unisp_active_tab", "dashboard");
-                        router.push("/dashboard");
+                        router.push("/dashboard?panel=admin");
                       }
                     }}
                     className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-400 hover:bg-emerald-500/10 rounded-xl transition-colors flex items-center gap-3"
@@ -214,15 +218,14 @@ export default function Layout({
 
                 {/* Profilo visibile per tutti i tipi di membro */}
                 <button
+                  type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     if (onProfiloClick) {
                       onProfiloClick();
                     } else {
-                      router.push({
-                        pathname: "/area-riservata",
-                        query: { tab: "profilo" },
-                      });
+                      // Reindirizza sempre alla pagina dedicata /profilo
+                      router.push("/profilo");
                     }
                   }}
                   className="w-full text-left px-1 py-1 text-[10px] font-black uppercase tracking-widest text-slate-200 hover:bg-white/10 rounded-xl transition-colors flex items-center gap-3"

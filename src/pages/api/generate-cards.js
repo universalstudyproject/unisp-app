@@ -125,6 +125,8 @@ export default async function handler(req, res) {
     const memberIds = Array.isArray(req.body?.memberIds)
       ? req.body.memberIds.filter(Boolean)
       : null;
+    const operatorId = req.body?.operatorId || null;
+    const operatorName = req.body?.operatorName || "SYSTEM";
 
     // Recupera solo il lotto richiesto per evitare timeout su 300 membri
     let query = supabase
@@ -197,6 +199,20 @@ export default async function handler(req, res) {
       });
     }
 
+    // Registra l'esito del lotto di generazione tessere nei log
+    try {
+      await supabase.from("logs").insert([
+        {
+          operator_id: operatorId,
+          operator_name: operatorName,
+          action: "CARDS_BATCH_GENERATED",
+          details: `Lotto tessere anno ${annoCorrente}: generate=${succeeded.length}, fallite=${errors.length}, rimanenti=${Math.max((remainingCount ?? 0) - succeeded.length, 0)}`,
+        },
+      ]);
+    } catch (logErr) {
+      console.error("Errore salvataggio log generate-cards:", logErr);
+    }
+
     return res.status(200).json({
       success: errors.length === 0,
       count: succeeded.length,
@@ -207,6 +223,18 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error("Errore Generazione:", err);
+    try {
+      await supabase.from("logs").insert([
+        {
+          operator_id: req.body?.operatorId || null,
+          operator_name: req.body?.operatorName || "SYSTEM",
+          action: "CARDS_BATCH_FAILED",
+          details: `Errore generazione lotto tessere: ${err.message}`,
+        },
+      ]);
+    } catch (logErr) {
+      console.error("Errore salvataggio log errore generate-cards:", logErr);
+    }
     return res.status(500).json({ success: false, error: err.message });
   }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/router";
 import { supabase } from "@/lib/supabase";
+import RecuperaPasswordModal from "@/components/auth/RecuperaPasswordModal";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -9,6 +10,7 @@ export default function Login() {
   const [error, setError] = useState("");
   const [isShaking, setIsShaking] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
+  const [showRecuperaModal, setShowRecuperaModal] = useState(false);
   const router = useRouter();
 
   // Recupera il profilo in public.membres tramite auth_user_id (con fallback su email)
@@ -240,7 +242,15 @@ export default function Login() {
             {loading ? "VERIFICA IN CORSO..." : "ACCEDI"}
           </button>
         </form>
-        <div className="pt-2">
+        <div className="pt-2 flex flex-col gap-2">
+          {/* Apre il modale di recupero password precompilando l'email se presente */}
+          <button
+            type="button"
+            onClick={() => setShowRecuperaModal(true)}
+            className="text-blue-400 text-xs hover:underline transition-colors"
+          >
+            Password dimenticata?
+          </button>
           {/* Usa la navigazione lato client di Next.js per evitare un reload completo */}
           <button
             type="button"
@@ -251,6 +261,12 @@ export default function Login() {
             <span className="font-bold underline">Registrati</span>
           </button>
         </div>
+
+        <RecuperaPasswordModal
+          isOpen={showRecuperaModal}
+          onClose={() => setShowRecuperaModal(false)}
+          initialEmail={email}
+        />
       </div>
       <style jsx>{`
         @keyframes shake {

@@ -6,6 +6,7 @@ export default function DelegheRicevuteCard({
   delegaLoading,
   onAccetta,
   onRifiuta,
+  maxDelegheRicevute,
 }) {
   return (
     <div className="glass bg-slate-900/80 border border-white/10 rounded-[2.5rem] p-6 space-y-4">
@@ -15,6 +16,9 @@ export default function DelegheRicevuteCard({
         </h2>
         <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
           {delegheRicevute.length} in attesa
+          {Number.isFinite(Number(maxDelegheRicevute))
+            ? ` / max ${Number(maxDelegheRicevute)}`
+            : ""}
         </span>
       </div>
 
